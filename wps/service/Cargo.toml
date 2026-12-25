@@ -1,6 +1,6 @@
 [package]
 name = "mathcraft-service"
-version = "1.5.17"
+version = "1.5.18"
 edition = "2021"
 
 [dependencies]
@@ -12,3 +12,5 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "platf
 [target.'cfg(windows)'.dependencies]
 # 读取当前用户 IE/系统代理设置（ProxyEnable / ProxyServer），作为环境代理之后的兜底策略
 winreg = "0.55"
+# 受限环境在线更新兜底：经 Windows 任务计划服务 COM 接口（进程内调用，不派生子进程）在正常用户会话里启动安装器
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_TaskScheduler"] }

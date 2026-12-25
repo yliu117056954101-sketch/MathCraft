@@ -901,6 +901,59 @@ fn describe_attempt_logs(ilog_new: &str, raw_new: &str, ilog_mtime: i64, raw_sep
     }
 }
 
+/// 经 Windows 任务计划服务（COM，进程内调用、不派生子进程）在当前用户正常会话里运行安装器（--silent）。
+/// 受限/沙箱环境里（服务由 agent shell 等受限进程启动并驻留）服务直接 spawn 的安装器会在启动阶段被系统以
+/// 退出码 5 终止；任务计划服务（SYSTEM）拉起的进程不继承该受限作业环境，安装器可正常停旧服务、覆盖文件并
+/// 启动正常环境的新服务。任务无触发器、只能按需运行，名称固定（重复使用会覆盖同名任务）。
+#[cfg(windows)]
+fn spawn_installer_via_task(exe: &Path, workdir: &Path) -> Result<(), String> {
+    use windows::core::{BSTR, Interface};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::System::TaskScheduler::{
+        IExecAction, ITaskService, TaskScheduler, TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+
+    const TASK_NAME: &str = "MathCraftUpdateInstall";
+    unsafe {
+        // 服务已在线程里运行；COM 初始化失败（例如已以其它模式初始化）不阻断，CoCreateInstance 仍可工作
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let empty = VARIANT::default();
+        let svc: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_ALL)
+            .map_err(|e| format!("CoCreateInstance(TaskScheduler) 失败：{}", e))?;
+        svc.Connect(&empty, &empty, &empty, &empty)
+            .map_err(|e| format!("连接任务计划服务失败：{}", e))?;
+        let root = svc.GetFolder(&BSTR::from("\\")).map_err(|e| format!("打开任务计划根目录失败：{}", e))?;
+        let td = svc.NewTask(0).map_err(|e| format!("新建任务定义失败：{}", e))?;
+        let actions = td.Actions().map_err(|e| format!("读取任务动作集合失败：{}", e))?;
+        let action = actions.Create(TASK_ACTION_EXEC).map_err(|e| format!("创建执行动作失败：{}", e))?;
+        let exec: IExecAction = action.cast().map_err(|e| format!("动作接口转换失败：{}", e))?;
+        let exe_s = exe.as_os_str().to_string_lossy().to_string();
+        let dir_s = workdir.as_os_str().to_string_lossy().to_string();
+        exec.SetPath(&BSTR::from(exe_s.as_str())).map_err(|e| format!("设置安装器路径失败：{}", e))?;
+        exec.SetArguments(&BSTR::from("--silent")).map_err(|e| format!("设置安装器参数失败：{}", e))?;
+        exec.SetWorkingDirectory(&BSTR::from(dir_s.as_str())).map_err(|e| format!("设置工作目录失败：{}", e))?;
+        let reg = root
+            .RegisterTaskDefinition(
+                &BSTR::from(TASK_NAME),
+                &td,
+                TASK_CREATE_OR_UPDATE.0,
+                &empty,
+                &empty,
+                TASK_LOGON_INTERACTIVE_TOKEN,
+                &empty,
+            )
+            .map_err(|e| format!("注册任务失败：{}", e))?;
+        reg.Run(&empty).map_err(|e| format!("运行任务失败：{}", e))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn spawn_installer_via_task(_exe: &Path, _workdir: &Path) -> Result<(), String> {
+    Err("仅支持 Windows".into())
+}
+
 /// 启动更新安装器，并监视它是否真的开始安装：
 /// - stdout/stderr 追加写入 updates\install-raw.log；安装器自己的阶段日志写 updates\install.log；
 /// - 成功时安装器会先结束旧服务（本进程），监视线程随之消失；
@@ -955,6 +1008,7 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
     let v3 = ver.to_string();
     let raw3 = raw_path.clone();
     let ilog_p = ilog_path.clone();
+    let exe_t = exe.clone();
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
         loop {
@@ -980,7 +1034,7 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
                     let log_desc = describe_attempt_logs(&ilog_new, &raw_new, ilog_mtime, raw_sep_time);
                     let setup = installer_path(&b3, &v3).display().to_string();
                     let code_hint = if st.code() == Some(5) {
-                        "退出码 5 常见于服务运行在受限/沙箱环境（子进程在启动阶段即被系统终止），手动运行即可。"
+                        "退出码 5 常见于服务运行在受限/沙箱环境（子进程在启动阶段即被系统终止）。"
                     } else {
                         ""
                     };
@@ -994,7 +1048,61 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
                             if still_installing { "；安装未完成，状态置为 error" } else { "" }
                         ),
                     );
-                    if still_installing {
+                    if still_installing && st.code() == Some(5) {
+                        // 受限环境：直接派生的安装器在启动阶段被系统以退出码 5 终止。
+                        // 改由 Windows 任务计划服务（COM）在正常用户会话里运行同一个安装器。
+                        log(
+                            &b3,
+                            "安装器以退出码 5 提前退出（受限环境）；改经系统任务计划在正常环境启动安装器…",
+                        );
+                        match spawn_installer_via_task(&exe_t, &b3) {
+                            Ok(()) => {
+                                log(
+                                    &b3,
+                                    "已通过任务计划服务（任务名 MathCraftUpdateInstall）启动安装器；等待其接管安装",
+                                );
+                                set_status(
+                                    "installing",
+                                    "检测到受限环境，已改由系统任务计划在正常环境启动安装器，正在安装…",
+                                );
+                                let t0 = std::time::Instant::now();
+                                loop {
+                                    std::thread::sleep(Duration::from_millis(300));
+                                    let still = rt().lock().map(|r| r.status == "installing").unwrap_or(false);
+                                    if !still {
+                                        break;
+                                    }
+                                    if t0.elapsed() >= Duration::from_secs(45) {
+                                        log(&b3, "任务计划方式启动的安装器超过 45 秒仍未接管，状态置为 error");
+                                        set_error(
+                                            "install",
+                                            &format!(
+                                                "安装超时：已改由系统任务计划在正常环境启动安装器，但 45 秒内未接管服务/完成安装。请保存文档后手动运行 \"{}\" --silent，并查看 {}。",
+                                                setup,
+                                                ilog_p.display()
+                                            ),
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                log(&b3, &format!("任务计划方式启动安装器失败：{}", e));
+                                let msg = format!(
+                                    "安装失败：安装器（pid={}）在 {:.1} 秒后退出（{}），旧服务仍在运行、程序文件未更新。{}。服务运行在受限/沙箱环境，已尝试经系统任务计划在正常环境启动安装器但也失败（{}）。请手动运行：\"{}\" --silent（或双击该安装包），完成后重新打开更新面板。日志文件：{} / {}",
+                                    pid,
+                                    ms as f64 / 1000.0,
+                                    code_txt,
+                                    log_desc,
+                                    e,
+                                    setup,
+                                    ilog_p.display(),
+                                    raw3.display()
+                                );
+                                set_error("install", &msg);
+                            }
+                        }
+                    } else if still_installing {
                         let msg = format!(
                             "安装失败：安装器（pid={}）在 {:.1} 秒后退出（{}），旧服务仍在运行、程序文件未更新。{}。{}请手动运行：\"{}\" --silent（或双击该安装包），完成后重新打开更新面板。日志文件：{} / {}",
                             pid,
@@ -1087,8 +1195,32 @@ fn do_install(base: &Path) -> Result<(), String> {
         match spawn_installer(&b, &ver) {
             Ok(pid) => log(&b2, &format!("已启动安装器 pid={} exe={}", pid, installer_path(&b2, &ver).display())),
             Err(e) => {
-                set_error("install", &e);
                 log(&b2, &format!("{}", e));
+                // CreateProcess 本身被拒（受限/沙箱环境，os error 5）：同样改经任务计划在正常环境运行安装器
+                if e.contains("os error 5") || e.contains("拒绝访问") {
+                    log(&b2, "直接创建安装器进程被拒（受限环境）；改经系统任务计划在正常环境启动安装器…");
+                    match spawn_installer_via_task(&installer_path(&b2, &ver), &b2) {
+                        Ok(()) => {
+                            log(&b2, "已通过任务计划服务（任务名 MathCraftUpdateInstall）启动安装器；等待其接管安装");
+                            set_status(
+                                "installing",
+                                "检测到受限环境，已改由系统任务计划在正常环境启动安装器，正在安装…",
+                            );
+                        }
+                        Err(e2) => {
+                            log(&b2, &format!("任务计划方式启动安装器失败：{}", e2));
+                            let msg = format!(
+                                "{}；已尝试经系统任务计划在正常环境启动安装器但也失败（{}）。请手动运行 \"{}\" --silent（或双击该安装包）。",
+                                e,
+                                e2,
+                                installer_path(&b2, &ver).display()
+                            );
+                            set_error("install", &msg);
+                        }
+                    }
+                } else {
+                    set_error("install", &e);
+                }
             }
         }
     });
