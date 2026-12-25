@@ -198,27 +198,49 @@ fn api_url() -> String {
 }
 
 fn curl_bin() -> String {
-    std::env::var("MATHCRAFT_CURL").unwrap_or_else(|_| "curl.exe".to_string())
+    if let Ok(v) = std::env::var("MATHCRAFT_CURL") {
+        if !v.trim().is_empty() {
+            return v;
+        }
+    }
+    // 用全路径的 Windows 自带 curl.exe，避免 PATH 里混入其它 curl（Git 自带等）
+    for k in ["SystemRoot", "windir"] {
+        if let Ok(sys) = std::env::var(k) {
+            let p = format!(r"{}\System32\curl.exe", sys);
+            if Path::new(&p).is_file() {
+                return p;
+            }
+        }
+    }
+    "curl.exe".to_string()
 }
 
-/// 清掉从父进程继承的代理环境变量：curl 默认直连（服务由安装器/开机自启拉起时环境很干净；
-/// 从终端/其它宿主继承的 HTTP_PROXY 往往不适用于后台服务，避免更新检查被错误代理卡住）
-fn clean_proxy_env(cmd: &mut Command) {
+/// 启动 curl 的干净环境：清空继承的环境变量（尤其 HTTP(S)_PROXY 等代理），只保留最基本项；
+/// 后台服务由安装器/终端/开机自启等不同宿主拉起时行为一致，不会因宿主代理配置失败。
+fn curl_cmd() -> Command {
+    let mut cmd = Command::new(curl_bin());
+    cmd.env_clear();
     for k in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
+        "SystemRoot",
+        "windir",
+        "PATH",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "ProgramData",
     ] {
-        cmd.env_remove(k);
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
     }
+    cmd
 }
 
 fn fetch_text(url: &str, timeout_s: u32) -> Result<String, String> {
     // 不用 -f：自己看 HTTP 状态码，403/429 通常是 GitHub 匿名 API 限流，提示更清楚
-    let mut cmd = Command::new(curl_bin());
+    let mut cmd = curl_cmd();
     cmd.args([
         "-sSL",
         "--max-time",
@@ -234,7 +256,6 @@ fn fetch_text(url: &str, timeout_s: u32) -> Result<String, String> {
     .stderr(Stdio::piped());
     // 更新请求统一直连（忽略环境/配置里的代理，避免后台服务被不适用代理卡住）
     cmd.arg("--noproxy").arg("*");
-    clean_proxy_env(&mut cmd);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd.output().map_err(|e| format!("无法执行 {}：{}", curl_bin(), e))?;
@@ -266,7 +287,7 @@ fn fetch_text(url: &str, timeout_s: u32) -> Result<String, String> {
 
 fn fetch_to(url: &str, out: &Path, timeout_s: u32) -> Result<(), String> {
     let out_s = out.to_string_lossy().to_string();
-    let mut cmd = Command::new(curl_bin());
+    let mut cmd = curl_cmd();
     cmd.args([
         "-fsSL",
         "--max-time",
@@ -282,7 +303,6 @@ fn fetch_to(url: &str, out: &Path, timeout_s: u32) -> Result<(), String> {
     .stderr(Stdio::piped());
     // 更新请求统一直连（忽略环境/配置里的代理，避免后台服务被不适用代理卡住）
     cmd.arg("--noproxy").arg("*");
-    clean_proxy_env(&mut cmd);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd.output().map_err(|e| format!("无法执行 {}：{}", curl_bin(), e))?;
