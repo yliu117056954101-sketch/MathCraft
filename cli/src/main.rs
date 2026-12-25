@@ -7,6 +7,8 @@
 //!   replace --docx IN (--out OUT | --in-place) --latex NEW (--index N | --match "旧LaTeX")
 //!           [--size 12] [--display | --inline]
 //!   render  --latex TEX --out FILE.png [--size 12] [--display]
+//!   update  [--check | --download | --install] [--auto-check on|off] [--auto-download on|off]
+//!           [--auto-install on|off] [--skip VER | --clear-skip]
 //!
 //! 写入的公式带 alt=`formula:v1:<base64 JSON>`（latex/fontSize/display）与行内基线 `w:position`，
 //! 与 MathCraft 编辑器完全互通（稍后在 WPS 里单击公式仍可载入编辑）。
@@ -21,7 +23,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.3.3";
+const VERSION: &str = "1.4.0";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -54,7 +56,8 @@ fn run(args: &[String]) -> i32 {
         "insert" => cmd_insert(&a),
         "replace" => cmd_replace(&a),
         "list" | "formulas" => cmd_list(&a),
-        _ => Err(format!("未知命令：{}（可用：list / insert / replace / render）", cmd)),
+        "update" => cmd_update(&a),
+        _ => Err(format!("未知命令：{}（可用：list / insert / replace / render / update）", cmd)),
     };
     match r {
         Ok(v) => {
@@ -79,6 +82,18 @@ fn print_help() {
   mathcraft-cli replace --docx IN (--out OUT | --in-place) --latex NEW
                         (--index N | --match "旧LaTeX") [--size 12] [--display | --inline]
   mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display]
+  mathcraft-cli update  [--check | --download | --install]
+                        [--auto-check on|off] [--auto-download on|off] [--auto-install on|off]
+                        [--skip VER | --clear-skip]
+
+更新（调用本机 MathCraft 服务 http://127.0.0.1:8799 的 /update/* 接口，无需打开 WPS）：
+  · update                查看当前版本、最新版本、下载/安装状态与更新设置
+  · update --check        立即检查 GitHub 最新 Release
+  · update --download     下载最新安装包并校验 SHA-256
+  · update --install      安装更新（WPS 开着时会计划更新：保存文档并完全退出 WPS 后自动安装；
+                          未开 WPS 则立即静默覆盖安装并重启服务）
+  · update --auto-check on|off --auto-download on|off --auto-install on|off
+  · update --skip 1.4.1 / --clear-skip    跳过 / 恢复某版本
 
 说明：
   · 默认行内公式，插到目标位置；--display 会新建一个居中段落放行间公式。
@@ -1026,6 +1041,73 @@ fn body_insert_pos_for_new_paragraph(xml: &str) -> usize {
 }
 
 // ---------------- 子命令 ----------------
+
+// ---------------- update（调用本地服务 /update/*） ----------------
+
+fn service_http(method: &str, path: &str, body: &str) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+    let mut s = TcpStream::connect_timeout(
+        &"127.0.0.1:8799".parse().map_err(|_| "地址解析失败".to_string())?,
+        Duration::from_millis(1500),
+    )
+    .map_err(|_| "连不上 MathCraft 本地服务（127.0.0.1:8799）；请确认已安装并启动 MathCraft（或运行 mathcraft-service.exe）".to_string())?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(200)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
+    let req = format!(
+        "{} {} HTTP/1.0\r\nHost: 127.0.0.1:8799\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        method,
+        path,
+        body.as_bytes().len(),
+        body
+    );
+    s.write_all(req.as_bytes()).map_err(|e| format!("发送请求失败：{}", e))?;
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).map_err(|e| format!("读取服务响应失败：{}", e))?;
+    let text = String::from_utf8_lossy(&raw);
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .ok_or_else(|| "服务响应异常（无正文）".to_string())?;
+    if body.trim().is_empty() {
+        return Err("服务返回空响应（可能正在重启）".to_string());
+    }
+    Ok(body.trim().to_string())
+}
+
+fn cmd_update(a: &Args) -> Result<Value, String> {
+    let mut cfg = serde_json::Map::new();
+    if let Some(v) = a.get("auto-check") {
+        cfg.insert("autoCheck".into(), Value::String(v.to_string()));
+    }
+    if let Some(v) = a.get("auto-download") {
+        cfg.insert("autoDownload".into(), Value::String(v.to_string()));
+    }
+    if let Some(v) = a.get("auto-install") {
+        cfg.insert("autoInstall".into(), Value::String(v.to_string()));
+    }
+    if let Some(v) = a.get("skip") {
+        cfg.insert("skipVersion".into(), Value::String(v.to_string()));
+    }
+    if a.has("clear-skip") {
+        cfg.insert("clearSkip".into(), Value::Bool(true));
+    }
+    let text = if !cfg.is_empty() {
+        let body = Value::Object(cfg).to_string();
+        service_http("POST", "/update/config", &body)?
+    } else if a.has("check") {
+        service_http("POST", "/update/check", "{}")?
+    } else if a.has("download") {
+        service_http("POST", "/update/download", "{}")?
+    } else if a.has("install") {
+        service_http("POST", "/update/install", "{}")?
+    } else {
+        service_http("GET", "/update/status", "")?
+    };
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("解析更新状态失败：{}（{}）", e, text.chars().take(160).collect::<String>()))?;
+    Ok(v)
+}
 
 fn cmd_render(a: &Args) -> Result<Value, String> {
     let latex = a.need("latex")?;

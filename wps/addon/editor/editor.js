@@ -966,6 +966,150 @@
     });
   }
 
+  // ---------- 自动更新（本地服务 /update/*） ----------
+  const UP = { busy: false, pollTimer: null, refreshTimer: null, data: null, panelOpen: false };
+
+  async function upApi(path, method, body) {
+    const opt = { method: method || "GET", cache: "no-store" };
+    if (body) {
+      opt.headers = { "Content-Type": "application/json" };
+      opt.body = JSON.stringify(body);
+    }
+    const r = await fetch(path, opt);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return await r.json();
+  }
+
+  function upRender(d) {
+    if (!d) return;
+    UP.data = d;
+    $("upCur").textContent = "v" + d.current;
+    $("upLatest").textContent = d.latest ? "v" + d.latest : "—";
+    let msg = d.message || "";
+    if (!msg) msg = d.hasUpdate ? "发现新版本 v" + d.latest : "已是最新版本";
+    $("upMsg").textContent = msg;
+    const stMap = { idle: "空闲", checking: "正在检查…", downloading: "正在下载…", downloaded: "已下载", installing: "正在安装…", error: "出错" };
+    let state = stMap[d.status] || d.status || "空闲";
+    if (d.downloaded) state += " · 更新包已校验";
+    if (d.skipped) state += " · 已跳过 v" + d.latest;
+    if (d.pendingInstall) state += " · 等待退出 WPS 后安装";
+    $("upState").textContent = state;
+    $("upAutoCheck").checked = !!(d.config && d.config.autoCheck);
+    $("upAutoDownload").checked = !!(d.config && d.config.autoDownload);
+    $("upAutoInstall").checked = !!(d.config && d.config.autoInstall);
+    const working = d.status === "checking" || d.status === "downloading" || d.status === "installing";
+    const dis = !!UP.busy || working;
+    $("upCheck").disabled = dis;
+    $("upDownload").disabled = dis || !d.hasUpdate || d.downloaded || d.skipped;
+    $("upInstall").disabled = dis || !d.downloaded || d.pendingInstall || d.status === "installing";
+    $("upSkip").hidden = !d.hasUpdate || d.skipped;
+    $("upUnskip").hidden = !d.hasUpdate || !d.skipped;
+    $("upSkip").disabled = dis;
+    $("upUnskip").disabled = dis;
+    const dot = $("upDot");
+    if (dot) dot.hidden = !((d.hasUpdate && !d.skipped) || working || d.pendingInstall);
+    const tip = $("upTip");
+    if (d.pendingInstall) tip.textContent = "已计划更新：请保存文档并完全退出 WPS，退出后自动安装；重开 WPS 即为新版本。";
+    else if (d.status === "installing") tip.textContent = "正在安装更新，请稍候；完成后重新打开 WPS。";
+    else if (d.downloaded && d.hasUpdate) tip.textContent = "更新包已下载并校验。点「立即更新」：若 WPS 正在运行会先记下计划，退出 WPS 后自动安装。";
+    else if (d.wpsRunning && d.hasUpdate) tip.textContent = "WPS 正在运行：安装更新需先保存文档并完全退出 WPS（不会强制关闭 WPS）。";
+    else tip.textContent = "提示：安装更新需先保存文档并完全退出 WPS；退出后会自动完成安装。";
+    clearTimeout(UP.refreshTimer);
+    if (working || d.pendingInstall) UP.refreshTimer = setTimeout(() => upRefresh(true), working ? 1500 : 6000);
+  }
+
+  async function upRefresh(showErr) {
+    try {
+      const d = await upApi("/update/status");
+      upRender(d);
+      return d;
+    } catch (e) {
+      if (showErr) toast("更新服务不可用：" + (e && e.message ? e.message : e));
+      return null;
+    }
+  }
+
+  async function upAction(path, body, btn) {
+    if (UP.busy) return;
+    UP.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const d = await upApi(path, "POST", body || {});
+      upRender(d);
+      if (d && d.message) toast(d.message);
+    } catch (e) {
+      toast("操作失败：" + (e && e.message ? e.message : e));
+    } finally {
+      UP.busy = false;
+      await upRefresh(false);
+    }
+  }
+
+  function bindUpdate() {
+    if (!$("btnUpdate")) return;
+    $("btnUpdate").addEventListener("click", async () => {
+      $("btnUpdate").blur();
+      $("upMask").hidden = false;
+      $("upPanel").hidden = false;
+      UP.panelOpen = true;
+      await upRefresh(false);
+    });
+    const closeUp = () => {
+      $("upMask").hidden = true;
+      $("upPanel").hidden = true;
+      UP.panelOpen = false;
+    };
+    $("upClose").addEventListener("click", closeUp);
+    $("upMask").addEventListener("click", closeUp);
+    const setCfg = async (id, key) => {
+      const el = $(id);
+      if (!el) return;
+      const body = {};
+      body[key] = !!el.checked;
+      try {
+        const d = await upApi("/update/config", "POST", body);
+        upRender(d);
+        toast("更新设置已保存");
+      } catch (e) {
+        el.checked = !el.checked;
+        toast("保存设置失败：" + (e && e.message ? e.message : e));
+      }
+    };
+    $("upAutoCheck").addEventListener("change", () => setCfg("upAutoCheck", "autoCheck"));
+    $("upAutoDownload").addEventListener("change", () => setCfg("upAutoDownload", "autoDownload"));
+    $("upAutoInstall").addEventListener("change", () => setCfg("upAutoInstall", "autoInstall"));
+    $("upCheck").addEventListener("click", () => {
+      $("upCheck").blur();
+      upAction("/update/check", {}, $("upCheck"));
+    });
+    $("upDownload").addEventListener("click", () => {
+      $("upDownload").blur();
+      upAction("/update/download", {}, $("upDownload"));
+    });
+    $("upInstall").addEventListener("click", () => {
+      $("upInstall").blur();
+      upAction("/update/install", {}, $("upInstall"));
+    });
+    $("upSkip").addEventListener("click", () => {
+      $("upSkip").blur();
+      upAction("/update/config", { skipVersion: (UP.data && UP.data.latest) || "" }, null);
+    });
+    $("upUnskip").addEventListener("click", () => {
+      $("upUnskip").blur();
+      upAction("/update/config", { clearSkip: true }, null);
+    });
+  }
+
+  async function initUpdate() {
+    bindUpdate();
+    await upRefresh(false);
+    if (!UP.pollTimer) {
+      UP.pollTimer = setInterval(() => {
+        if (!UP.busy) upRefresh(false);
+      }, 60000);
+    }
+  }
+
   // ---------- 启动 ----------
 
   async function init() {
@@ -1011,6 +1155,7 @@
       await refresh();
       renderMockDoc();
       if (!state.mock) setInterval(pollSelection, 250);
+      try { initUpdate(); } catch (e) {}
       window.__formulaReady = true;
     } catch (e) {
       console.error(e);

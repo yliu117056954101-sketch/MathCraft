@@ -1,0 +1,171 @@
+// 更新面板 UI 测试（Playwright，mock 文档模式 + 拦截 /update/* 模拟服务）
+import { chromium } from 'file:///E:/_liuyang/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
+import fs from 'fs';
+
+const EXE = 'C:/Users/yliu_/AppData/Local/ms-playwright/chromium-1234/chrome-win64/chrome.exe';
+const ROOT = 'E:/_liuyang/_workspace/MathCraft';
+const OUT = ROOT + '/shots';
+fs.mkdirSync(OUT, { recursive: true });
+const PAGE_URL = 'http://127.0.0.1:8812/taskpane.html?mock=1';
+
+const browser = await chromium.launch({ executablePath: EXE, headless: true });
+const page = await browser.newPage({ viewport: { width: 440, height: 900 }, deviceScaleFactor: 2 });
+const errors = [];
+page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+
+// 模拟服务状态
+const st = {
+  ok: true, current: '1.4.0', latest: '1.4.2', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.4.2（当前 v1.4.0）', wpsRunning: true, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.4.2',
+  installerPath: '',
+  config: { autoCheck: true, autoDownload: false, autoInstall: false, skipVersion: '' },
+};
+const calls = [];
+await page.route('**/update/**', async (route) => {
+  const req = route.request();
+  const path = new URL(req.url()).pathname;
+  const body = req.postData() ? JSON.parse(req.postData()) : {};
+  calls.push({ path, method: req.method(), body });
+  if (path === '/update/status') {
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
+  }
+  if (path === '/update/config') {
+    if (body.autoCheck !== undefined) st.config.autoCheck = !!body.autoCheck;
+    if (body.autoDownload !== undefined) st.config.autoDownload = !!body.autoDownload;
+    if (body.autoInstall !== undefined) st.config.autoInstall = !!body.autoInstall;
+    if (body.skipVersion !== undefined) { st.config.skipVersion = body.skipVersion; st.skipped = st.config.skipVersion === st.latest; st.message = '新版本 v' + st.latest + ' 已被跳过（可在更新设置里恢复）'; }
+    if (body.clearSkip) { st.config.skipVersion = ''; st.skipped = false; st.message = '发现新版本 v' + st.latest + '（当前 v' + st.current + '）'; }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
+  }
+  if (path === '/update/check') {
+    st.message = '发现新版本 v' + st.latest + '（当前 v' + st.current + '）';
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
+  }
+  if (path === '/update/download') {
+    if (!st.config.autoDownload) st.config.autoDownload = true;
+    st.downloaded = true; st.status = 'downloaded';
+    st.message = 'v' + st.latest + ' 更新包已下载并通过 SHA-256 校验，准备更新';
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
+  }
+  if (path === '/update/install') {
+    if (st.wpsRunning) {
+      st.pendingInstall = true;
+      st.message = '已计划更新：请先保存文档并完全退出 WPS，退出后会自动完成更新';
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
+  }
+  return route.fulfill({ status: 404, contentType: 'application/json', body: '{"ok":false}' });
+});
+
+const fail = (m) => { throw new Error(m); };
+await page.goto(PAGE_URL);
+await page.waitForFunction('window.__formulaReady === true', null, { timeout: 30000 });
+await page.waitForTimeout(500);
+await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.4.2"', null, { timeout: 5000 });
+
+// 1) 顶栏按钮与小红点
+const dotVisible = await page.evaluate('!document.getElementById("upDot").hidden');
+if (!dotVisible) fail('新版本时小红点应显示');
+console.log('1) 顶栏更新按钮就绪，小红点=显示');
+await page.screenshot({ path: `${OUT}/up1_topbar_dot.png` });
+
+// 2) 打开面板检查初始状态
+await page.click('#btnUpdate');
+await page.waitForTimeout(400);
+const open = await page.evaluate('!document.getElementById("upPanel").hidden');
+if (!open) fail('更新面板未打开');
+const init = await page.evaluate(() => ({
+  cur: document.getElementById('upCur').textContent,
+  latest: document.getElementById('upLatest').textContent,
+  state: document.getElementById('upState').textContent,
+  msg: document.getElementById('upMsg').textContent,
+  ac: document.getElementById('upAutoCheck').checked,
+  ad: document.getElementById('upAutoDownload').checked,
+  ai: document.getElementById('upAutoInstall').checked,
+  disCheck: document.getElementById('upCheck').disabled,
+  disDownload: document.getElementById('upDownload').disabled,
+  disInstall: document.getElementById('upInstall').disabled,
+  skipHidden: document.getElementById('upSkip').hidden,
+  unskipHidden: document.getElementById('upUnskip').hidden,
+  tip: document.getElementById('upTip').textContent,
+}));
+console.log('2) 初始面板:', JSON.stringify(init));
+if (init.cur !== 'v1.4.0' || init.latest !== 'v1.4.2') fail('版本显示错误');
+if (!init.ac || init.ad || init.ai) fail('默认开关应为 自动检查开 / 自动下载关 / 自动安装关');
+if (init.disDownload || !init.disInstall || init.skipHidden || !init.unskipHidden) fail('按钮初始状态不对');
+await page.screenshot({ path: `${OUT}/up2_panel_initial.png` });
+
+// 3) 开关：自动下载
+await page.check('#upAutoDownload');
+await page.waitForTimeout(400);
+if (!calls.some((c) => c.path === '/update/config' && c.body.autoDownload === true)) fail('未发送 autoDownload=true');
+console.log('3) 打开自动下载 → 已 POST /update/config', JSON.stringify(calls.filter((c) => c.path === '/update/config').pop()));
+
+// 4) 下载更新
+await page.click('#upDownload');
+await page.waitForTimeout(500);
+let s4 = await page.evaluate(() => ({
+  state: document.getElementById('upState').textContent,
+  msg: document.getElementById('upMsg').textContent,
+  disDownload: document.getElementById('upDownload').disabled,
+  disInstall: document.getElementById('upInstall').disabled,
+  dot: !document.getElementById('upDot').hidden,
+}));
+console.log('4) 下载后:', JSON.stringify(s4));
+if (!s4.state.includes('已下载') || !s4.msg.includes('SHA-256') || !s4.disDownload || s4.disInstall) fail('下载后状态不对');
+await page.screenshot({ path: `${OUT}/up3_downloaded.png` });
+
+// 5) 立即更新（WPS 运行中 → 计划更新）
+await page.click('#upInstall');
+await page.waitForTimeout(500);
+let s5 = await page.evaluate(() => ({
+  state: document.getElementById('upState').textContent,
+  msg: document.getElementById('upMsg').textContent,
+  tip: document.getElementById('upTip').textContent,
+  disInstall: document.getElementById('upInstall').disabled,
+}));
+console.log('5) 计划更新:', JSON.stringify(s5));
+if (!s5.state.includes('等待退出 WPS') || !s5.tip.includes('完全退出 WPS') || !s5.disInstall) fail('计划更新状态不对');
+await page.screenshot({ path: `${OUT}/up4_pending_install.png` });
+
+// 6) 跳过此版本 / 恢复跳过
+await page.click('#upSkip');
+await page.waitForTimeout(500);
+let s6 = await page.evaluate(() => ({
+  state: document.getElementById('upState').textContent,
+  skipHidden: document.getElementById('upSkip').hidden,
+  unskipHidden: document.getElementById('upUnskip').hidden,
+  disDownload: document.getElementById('upDownload').disabled,
+  disInstall: document.getElementById('upInstall').disabled,
+}));
+console.log('6) 跳过此版本:', JSON.stringify(s6));
+if (!s6.state.includes('已跳过') || !s6.skipHidden || s6.unskipHidden || !s6.disDownload || !s6.disInstall) fail('跳过状态不对');
+await page.click('#upUnskip');
+await page.waitForTimeout(500);
+let s6b = await page.evaluate(() => ({
+  skipHidden: document.getElementById('upSkip').hidden,
+  unskipHidden: document.getElementById('upUnskip').hidden,
+  disDownload: document.getElementById('upDownload').disabled,
+  disInstall: document.getElementById('upInstall').disabled,
+}));
+console.log('6b) 恢复跳过:', JSON.stringify(s6b));
+if (s6b.skipHidden || !s6b.unskipHidden) fail('恢复跳过状态不对'); // 已下载+pending 时下载/安装按钮保持禁用属正常
+// 注：此前点过「立即更新」，pendingInstall 仍为 true，所以 install 保持禁用（等退出 WPS）属正常
+
+// 7) 立即检查 + 自动安装开关 + 关闭面板
+await page.click('#upCheck');
+await page.waitForTimeout(400);
+if (!calls.some((c) => c.path === '/update/check')) fail('未调用 /update/check');
+await page.check('#upAutoInstall');
+await page.waitForTimeout(400);
+if (!calls.some((c) => c.path === '/update/config' && c.body.autoInstall === true)) fail('未发送 autoInstall=true');
+await page.click('#upClose');
+await page.waitForTimeout(300);
+const closed = await page.evaluate('document.getElementById("upPanel").hidden && document.getElementById("upMask").hidden');
+if (!closed) fail('面板未关闭');
+console.log('7) 检查/自动安装开关/关闭面板 均通过；API 调用:', calls.map((c) => c.method + ' ' + c.path).join(', '));
+console.log('pageerrors:', JSON.stringify(errors));
+if (errors.length) fail('页面错误: ' + errors.join(' | '));
+console.log('UPDATE UI TEST PASSED');
+await browser.close();

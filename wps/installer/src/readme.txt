@@ -1,10 +1,23 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.3.3 · Windows 64 位 · 离线安装包
+版本 1.4.0 · Windows 64 位 · 离线安装包
+
+1.4.0 更新要点
+  · 新增自动更新（任务窗格右上角「更新」按钮）：
+    - 自动检查更新：启动后与每 24 小时查询 GitHub 最新 Release（默认开，可关）
+    - 自动下载更新包：后台下载并校验 SHA-256（默认关，可单独开启；关闭时只提示有新版）
+    - 自动安装更新：仅在已下载且 WPS 完全退出时执行（默认关，不会强关 WPS）
+    - 也可手动「立即检查 / 下载更新 / 立即更新 / 跳过此版本 / 恢复跳过」
+  · 点「立即更新」时若 WPS 正在运行：会记下待安装，保存文档并完全退出 WPS 后自动安装；
+    重开 WPS 即新版本。WPS 未运行时立即静默覆盖安装并重启服务
+  · 新增 CLI：mathcraft-cli update [--check|--download|--install|--auto-check/--auto-download/--auto-install on|off|--skip VER|--clear-skip]
+  · 更新包从 GitHub Release 下载，核对 SHA256SUMS.txt（缺校验信息则拒绝安装）；设置保存在
+    %LOCALAPPDATA%\MathCraft\update.json，下载的安装包在 updates\ 目录
+  · 提醒：1.3.3 及更早版本没有自动更新功能，需先手动安装一次 1.4.0；之后即可自动/一键更新
 
 1.3.3 更新要点
   · 新增系统卸载入口：Windows「设置 → 应用 → 已安装的应用」中出现「MathCraft 公式编辑器」，
     可直接点卸载（当前用户级，无需管理员）；卸载会停服务、删开机自启、清 publish.xml 条目、删安装目录
-  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.3.3.exe --uninstall 仍可用
+  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.4.0.exe --uninstall 仍可用
   · 升级安装时自动清理安装目录里旧版本安装器副本（MathCraft-Setup-1.x.exe），不再越攒越多
 
 1.3.2 更新要点
@@ -37,7 +50,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.3.3.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.4.0.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -61,7 +74,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.3.3.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.4.0.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -113,7 +126,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 方式一（推荐）：Windows「设置 → 应用 → 已安装的应用」里找到「MathCraft 公式编辑器」→ 卸载。
   也可以在「控制面板 → 程序和功能」里找到它（当前用户安装，无需管理员）。
 方式二：运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd。
-方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.3.3.exe --uninstall
+方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.4.0.exe --uninstall
   （加 --silent 可静默卸载）。
 · 卸载会：停止本地服务（8799）、删除开机自启项、从 publish.xml 移除 MathCraftWps、
   注销系统卸载入口、删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
@@ -152,7 +165,29 @@ MathCraft 公式编辑器 · WPS 文字加载项
   表格内定位按单元格格子计数（合并单元格按实际格子算，不是 gridSpan 列号）。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-六、常见问题
+六、自动更新（任务窗格右上角「更新」）
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+点任务窗格右上角「更新」打开更新面板（有新版时按钮上有小红点）：
+
+· 三个开关（默认：自动检查=开；自动下载=关；自动安装=关）
+  1) 自动检查更新：服务启动约 12 秒后查询一次，之后每 24 小时一次；
+  2) 自动下载更新包：发现新版后在后台下载到 updates\ 并校验 SHA-256（有进度状态）；
+  3) 自动安装更新：仅在「已下载且 WPS 完全退出」时静默安装；不会强关 WPS。
+· 按钮：立即检查 / 下载更新 / 立即更新 / 跳过此版本 / 恢复跳过。
+· 点「立即更新」时：
+  - 若 WPS 正在运行：不会强关，改为「计划更新」——请保存文档并完全退出 WPS，
+    退出后（服务每 4 秒检查一次）自动完成安装；重开 WPS 就是新版本；
+  - 若 WPS 未运行：立即静默覆盖安装并重启服务。
+· 更新来源：GitHub Release（yliu117056954101-sketch/MathCraft），下载后会核对该版本的
+  SHA256SUMS.txt；缺少校验信息或校验失败会拒绝安装并报错。
+· 需要能访问 GitHub；若下载失败可稍后重试（设置与已下载文件保留在 update.json / updates\）。
+· 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
+  update --auto-check on|off --auto-download on|off --auto-install on|off；
+  update --skip 1.4.1 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.4.0。
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+七、常见问题
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 · 任务窗格空白 / 按钮没反应：先彻底退出所有 WPS 进程（wps、wpscloudsvr、
   promecefpluginhost 等）再重开；确认浏览器访问

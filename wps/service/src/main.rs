@@ -1,6 +1,9 @@
 //! MathCraft 本地服务：为 WPS 加载项提供静态资源（addon/）、插图上传（/upload-png）
-//! 与临时图片访问（/tmp/*.png），仅监听 127.0.0.1:8799。纯 std、无外部依赖。
+//! 与临时图片访问（/tmp/*.png），以及自动更新接口（/update/*），仅监听 127.0.0.1:8799。
+//! 纯 std + serde_json；HTTPS 走系统自带 curl.exe。
 #![windows_subsystem = "windows"]
+
+mod update;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -272,6 +275,26 @@ fn handle(mut stream: TcpStream, addon_dir: PathBuf, tmp_dir: PathBuf, host_defa
         _ => {}
     }
 
+    if path_only.starts_with("/update/") {
+        let body = if method == "POST" {
+            read_body(&mut stream, &buf, body_start, content_len)
+        } else {
+            Vec::new()
+        };
+        let text = String::from_utf8_lossy(&body).to_string();
+        if let Some((code, js)) = update::handle(method, path_only, &text) {
+            let st = match code {
+                200 => "200 OK",
+                400 => "400 Bad Request",
+                405 => "405 Method Not Allowed",
+                500 => "500 Internal Server Error",
+                _ => "200 OK",
+            };
+            send(&mut stream, st, "application/json; charset=utf-8", js.as_bytes());
+            return;
+        }
+    }
+
     if method != "GET" && method != "HEAD" {
         send_status(&mut stream, status_for(405));
         return;
@@ -323,6 +346,27 @@ fn handle(mut stream: TcpStream, addon_dir: PathBuf, tmp_dir: PathBuf, host_defa
     }
 }
 
+/// 读取请求体（可能已有一部分在 buf 里）
+fn read_body(stream: &mut TcpStream, buf: &[u8], body_start: usize, content_len: usize) -> Vec<u8> {
+    let mut body = Vec::with_capacity(content_len.min(MAX_BODY));
+    if buf.len() > body_start {
+        let take = (buf.len() - body_start).min(content_len);
+        body.extend_from_slice(&buf[body_start..body_start + take]);
+    }
+    let mut tmp = [0u8; 4096];
+    while body.len() < content_len {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                let need = content_len - body.len();
+                body.extend_from_slice(&tmp[..n.min(need)]);
+            }
+            Err(_) => break,
+        }
+    }
+    body
+}
+
 fn find_head_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
@@ -345,6 +389,7 @@ fn main() {
         }
     };
     log(&format!("service started on 127.0.0.1:{} base={}", PORT, base.display()));
+    update::init(base.clone());
     let host_default = format!("127.0.0.1:{}", PORT);
     for conn in listener.incoming() {
         match conn {

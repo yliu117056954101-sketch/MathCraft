@@ -1,0 +1,1011 @@
+//! MathCraft 自动更新：检查 GitHub Release、按用户设置下载并校验 SHA-256、在 WPS 退出后安装。
+//! 纯 std + serde_json；HTTPS 走系统自带 curl.exe（Windows 10 1803+ 自带）。
+//! 设置保存在安装目录 update.json：autoCheck / autoDownload / autoInstall / skipVersion / pendingInstall。
+
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+
+const REPO: &str = "yliu117056954101-sketch/MathCraft";
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CHECK_INTERVAL_SECS: i64 = 24 * 3600;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+static BASE: OnceLock<PathBuf> = OnceLock::new();
+static ACTING: AtomicBool = AtomicBool::new(false);
+static RT: OnceLock<Mutex<Runtime>> = OnceLock::new();
+
+#[derive(Default)]
+struct Runtime {
+    status: String, // idle / checking / downloading / downloaded / installing / error
+    message: String,
+    latest: String,
+    release_url: String,
+    setup_name: String,
+    setup_url: String,
+    sums_url: String,
+    digest: String,
+}
+
+#[derive(Clone)]
+struct Config {
+    auto_check: bool,
+    auto_download: bool,
+    auto_install: bool,
+    skip_version: String,
+    pending_install: bool,
+    last_checked_at: i64,
+    latest_version: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            auto_check: true,
+            auto_download: false,
+            auto_install: false,
+            skip_version: String::new(),
+            pending_install: false,
+            last_checked_at: 0,
+            latest_version: String::new(),
+        }
+    }
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn base() -> PathBuf {
+    BASE.get().cloned().unwrap_or_else(|| PathBuf::from("."))
+}
+fn updates_dir(base: &Path) -> PathBuf {
+    base.join("updates")
+}
+fn config_path(base: &Path) -> PathBuf {
+    base.join("update.json")
+}
+fn installer_name(ver: &str) -> String {
+    format!("MathCraft-Setup-{}.exe", ver)
+}
+fn installer_path(base: &Path, ver: &str) -> PathBuf {
+    updates_dir(base).join(installer_name(ver))
+}
+fn marker_path(base: &Path, ver: &str) -> PathBuf {
+    updates_dir(base).join(format!("MathCraft-Setup-{}.sha256", ver))
+}
+
+fn log(base: &Path, msg: &str) {
+    let p = base.join("service.log");
+    let now = now_secs();
+    if let Ok(meta) = fs::metadata(&p) {
+        if meta.len() > 128 * 1024 {
+            let _ = fs::remove_file(&p);
+        }
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&p) {
+        use std::io::Write;
+        let _ = writeln!(f, "[{}] [update] {}", now, msg);
+    }
+}
+
+impl Config {
+    fn load(base: &Path) -> Config {
+        let mut c = Config::default();
+        let txt = match fs::read_to_string(config_path(base)) {
+            Ok(t) => t,
+            Err(_) => return c,
+        };
+        let v: Value = match serde_json::from_str(&txt) {
+            Ok(v) => v,
+            Err(_) => return c,
+        };
+        if let Some(b) = v.get("autoCheck").and_then(|x| x.as_bool()) {
+            c.auto_check = b;
+        }
+        if let Some(b) = v.get("autoDownload").and_then(|x| x.as_bool()) {
+            c.auto_download = b;
+        }
+        if let Some(b) = v.get("autoInstall").and_then(|x| x.as_bool()) {
+            c.auto_install = b;
+        }
+        if let Some(s) = v.get("skipVersion").and_then(|x| x.as_str()) {
+            c.skip_version = s.to_string();
+        }
+        if let Some(b) = v.get("pendingInstall").and_then(|x| x.as_bool()) {
+            c.pending_install = b;
+        }
+        if let Some(n) = v.get("lastCheckedAt").and_then(|x| x.as_i64()) {
+            c.last_checked_at = n;
+        }
+        if let Some(s) = v.get("latestVersion").and_then(|x| x.as_str()) {
+            c.latest_version = s.to_string();
+        }
+        c
+    }
+
+    fn save(&self, base: &Path) {
+        let v = json!({
+            "autoCheck": self.auto_check,
+            "autoDownload": self.auto_download,
+            "autoInstall": self.auto_install,
+            "skipVersion": self.skip_version,
+            "pendingInstall": self.pending_install,
+            "lastCheckedAt": self.last_checked_at,
+            "latestVersion": self.latest_version,
+        });
+        let _ = fs::write(config_path(base), v.to_string());
+    }
+}
+
+fn rt() -> &'static Mutex<Runtime> {
+    RT.get_or_init(|| Mutex::new(Runtime::default()))
+}
+
+fn set_status(status: &str, message: &str) {
+    if let Ok(mut r) = rt().lock() {
+        r.status = status.to_string();
+        r.message = message.to_string();
+    }
+}
+
+fn parse_ver(s: &str) -> Option<(u32, u32, u32)> {
+    let t = s.trim().trim_start_matches('v').trim_start_matches('V');
+    let mut it = t.split(|c| c == '.' || c == '-' || c == '+');
+    let a = it.next()?.parse::<u32>().ok()?;
+    let b = it.next().unwrap_or("0").parse::<u32>().ok()?;
+    let c = it.next().unwrap_or("0").parse::<u32>().ok()?;
+    Some((a, b, c))
+}
+
+fn newer(cand: &str, cur: &str) -> bool {
+    match (parse_ver(cand), parse_ver(cur)) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
+fn is_downloaded(base: &Path, ver: &str) -> bool {
+    if ver.is_empty() {
+        return false;
+    }
+    let exe = installer_path(base, ver);
+    let mk = marker_path(base, ver);
+    match (fs::metadata(&exe), fs::metadata(&mk)) {
+        (Ok(e), Ok(m)) => e.len() > 100_000 && m.len() >= 64,
+        _ => false,
+    }
+}
+
+fn api_url() -> String {
+    // 可用环境变量覆盖（测试或自建镜像）：指到 releases/latest 的完整 URL
+    std::env::var("MATHCRAFT_UPDATE_API")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("https://api.github.com/repos/{}/releases/latest", REPO))
+}
+
+fn curl_bin() -> String {
+    std::env::var("MATHCRAFT_CURL").unwrap_or_else(|_| "curl.exe".to_string())
+}
+
+fn is_loopback(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") || url.starts_with("http://[::1]")
+}
+
+/// 清掉从父进程继承的代理环境变量：curl 默认直连（服务由安装器/开机自启拉起时环境很干净；
+/// 从终端/其它宿主继承的 HTTP_PROXY 往往不适用于后台服务，避免更新检查被错误代理卡住）
+fn clean_proxy_env(cmd: &mut Command) {
+    for k in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        cmd.env_remove(k);
+    }
+}
+
+fn fetch_text(url: &str, timeout_s: u32) -> Result<String, String> {
+    // 不用 -f：自己看 HTTP 状态码，403/429 通常是 GitHub 匿名 API 限流，提示更清楚
+    let mut cmd = Command::new(curl_bin());
+    cmd.args([
+        "-sSL",
+        "--max-time",
+        &timeout_s.to_string(),
+        "-H",
+        "User-Agent: MathCraft-Updater",
+        "-w",
+        "\n__MC_HTTP__%{http_code}",
+        url,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    if is_loopback(url) {
+        cmd.arg("--noproxy").arg("*");
+    }
+    clean_proxy_env(&mut cmd);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().map_err(|e| format!("无法执行 {}：{}", curl_bin(), e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let code = stdout
+        .rsplit_once("__MC_HTTP__")
+        .map(|(_, c)| c.trim().to_string())
+        .unwrap_or_default();
+    if !out.status.success() || code.is_empty() || !code.starts_with('2') {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let err = err.trim();
+        if code == "403" || code == "429" {
+            return Err(format!(
+                "更新服务器返回 HTTP {}（GitHub API 可能限流，请稍后再试）",
+                code
+            ));
+        }
+        if !code.is_empty() {
+            return Err(format!("网络请求失败（HTTP {}）", code));
+        }
+        return Err(format!(
+            "网络请求失败（curl 退出码 {:?}{}）",
+            out.status.code(),
+            if err.is_empty() { String::new() } else { format!("：{}", err.chars().take(120).collect::<String>()) }
+        ));
+    }
+    Ok(stdout.rsplit_once("__MC_HTTP__").map(|(b, _)| b.trim_end().to_string()).unwrap_or(stdout))
+}
+
+fn fetch_to(url: &str, out: &Path, timeout_s: u32) -> Result<(), String> {
+    let out_s = out.to_string_lossy().to_string();
+    let mut cmd = Command::new(curl_bin());
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        &timeout_s.to_string(),
+        "-H",
+        "User-Agent: MathCraft-Updater",
+        "-o",
+        &out_s,
+        url,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+    if is_loopback(url) {
+        cmd.arg("--noproxy").arg("*");
+    }
+    clean_proxy_env(&mut cmd);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().map_err(|e| format!("无法执行 {}：{}", curl_bin(), e))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let _ = fs::remove_file(out_path_cleanup(out_s));
+        return Err(format!("下载失败（{}）", err.trim().chars().take(160).collect::<String>()));
+    }
+    Ok(())
+}
+
+fn out_path_cleanup(p: String) -> PathBuf {
+    PathBuf::from(p)
+}
+
+struct ReleaseInfo {
+    tag: String,
+    setup_name: String,
+    setup_url: String,
+    sums_url: String,
+    digest: String,
+    release_url: String,
+}
+
+fn fetch_release() -> Result<ReleaseInfo, String> {
+    let txt = fetch_text(&api_url(), 25)?;
+    let v: Value = serde_json::from_str(&txt).map_err(|e| format!("解析更新信息失败：{}", e))?;
+    let tag = v
+        .get("tag_name")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('v')
+        .to_string();
+    if parse_ver(&tag).is_none() {
+        return Err("更新服务器返回的版本号无法识别（可能被限流，请稍后再试）".into());
+    }
+    let want = installer_name(&tag);
+    let mut info = ReleaseInfo {
+        tag: tag.clone(),
+        setup_name: String::new(),
+        setup_url: String::new(),
+        sums_url: String::new(),
+        digest: String::new(),
+        release_url: v
+            .get("html_url")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+    };
+    if let Some(arr) = v.get("assets").and_then(|x| x.as_array()) {
+        for a in arr {
+            let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let url = a
+                .get("browser_download_url")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            if name == want {
+                info.setup_name = name.to_string();
+                info.setup_url = url.to_string();
+                info.digest = a
+                    .get("digest")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+            } else if name == "SHA256SUMS.txt" {
+                info.sums_url = url.to_string();
+            }
+        }
+    }
+    if info.setup_url.is_empty() {
+        return Err(format!("发布 v{} 里没找到 {}", tag, want));
+    }
+    Ok(info)
+}
+
+fn apply_release_info(info: &ReleaseInfo) {
+    if let Ok(mut r) = rt().lock() {
+        r.latest = info.tag.clone();
+        r.release_url = info.release_url.clone();
+        r.setup_name = info.setup_name.clone();
+        r.setup_url = info.setup_url.clone();
+        r.sums_url = info.sums_url.clone();
+        r.digest = info.digest.clone();
+    }
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut f = fs::File::open(path).map_err(|e| format!("打开更新包失败：{}", e))?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("读取更新包失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.hex())
+}
+
+/// 简单 SHA-256（纯 std 实现，避免引入 crate）
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    len: usize,
+    total: u64,
+}
+impl Sha256 {
+    fn new() -> Self {
+        Sha256 {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            len: 0,
+            total: 0,
+        }
+    }
+    fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        if self.len > 0 {
+            let need = 64 - self.len;
+            let take = need.min(data.len());
+            self.buf[self.len..self.len + take].copy_from_slice(&data[..take]);
+            self.len += take;
+            data = &data[take..];
+            if self.len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.len = data.len();
+        }
+    }
+    fn compress(&mut self, block: &[u8; 64]) {
+        const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        ];
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+        self.state[5] = self.state[5].wrapping_add(f);
+        self.state[6] = self.state[6].wrapping_add(g);
+        self.state[7] = self.state[7].wrapping_add(h);
+    }
+    fn hex(mut self) -> String {
+        let bits = self.total.wrapping_mul(8);
+        let mut pad = Vec::with_capacity(72);
+        pad.push(0x80u8);
+        while (self.len + pad.len()) % 64 != 56 {
+            pad.push(0);
+        }
+        pad.extend_from_slice(&bits.to_be_bytes());
+        // 直接把补位数据喂给底层 compress（避免递归改 total 影响不需要，total 已保存）
+        let mut data: Vec<u8> = Vec::new();
+        if self.len > 0 {
+            data.extend_from_slice(&self.buf[..self.len]);
+        }
+        data.extend_from_slice(&pad);
+        for chunk in data.chunks_exact(64) {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(chunk);
+            self.compress(&block);
+        }
+        let mut s = String::with_capacity(64);
+        for v in self.state {
+            s.push_str(&format!("{:08x}", v));
+        }
+        s
+    }
+}
+
+fn parse_sums(text: &str, file_name: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        let h = it.next().unwrap_or("");
+        let f = it.next().unwrap_or("").trim_start_matches('*');
+        let f = f.trim_start_matches("./");
+        if f == file_name && h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(h.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn download_inner(base: &Path) -> Result<(), String> {
+    let cfg = Config::load(base);
+    let (tag, setup_name, setup_url, sums_url, digest) = {
+        let r = rt().lock().map_err(|_| "状态锁失败".to_string())?;
+        (
+            r.latest.clone(),
+            r.setup_name.clone(),
+            r.setup_url.clone(),
+            r.sums_url.clone(),
+            r.digest.clone(),
+        )
+    };
+    let info = if tag.is_empty() || setup_url.is_empty() {
+        let info = fetch_release()?;
+        apply_release_info(&info);
+        info
+    } else {
+        ReleaseInfo {
+            tag,
+            setup_name,
+            setup_url,
+            sums_url,
+            digest,
+            release_url: String::new(),
+        }
+    };
+    let tag = info.tag.clone();
+    if !newer(&tag, CURRENT) {
+        set_status("idle", &format!("当前 v{} 已是最新版本", CURRENT));
+        return Ok(());
+    }
+    if cfg.skip_version == tag {
+        set_status("idle", &format!("v{} 已被跳过，未下载", tag));
+        return Ok(());
+    }
+    if is_downloaded(base, &tag) {
+        set_status("downloaded", &format!("v{} 更新包已在本地并已通过校验，可更新", tag));
+        return Ok(());
+    }
+    let udir = updates_dir(base);
+    fs::create_dir_all(&udir).map_err(|e| format!("创建 updates 目录失败：{}", e))?;
+    // 清理其它版本旧包与残留 .part
+    if let Ok(rd) = fs::read_dir(&udir) {
+        for ent in rd.flatten() {
+            let n = ent.file_name().to_string_lossy().to_string();
+            if n.ends_with(".part")
+                || (n.starts_with("MathCraft-Setup-")
+                    && n != installer_name(&tag)
+                    && n != format!("{}.sha256", installer_name(&tag)))
+            {
+                let _ = fs::remove_file(ent.path());
+            }
+        }
+    }
+    set_status("downloading", &format!("正在下载 v{} 更新包…", tag));
+    let part = udir.join(format!("{}.part", installer_name(&tag)));
+    let _ = fs::remove_file(&part);
+    if let Err(e) = fetch_to(&info.setup_url, &part, 180) {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    let mut expected = String::new();
+    if !info.sums_url.is_empty() {
+        match fetch_text(&info.sums_url, 20) {
+            Ok(sums) => {
+                if let Some(h) = parse_sums(&sums, &info.setup_name) {
+                    expected = h;
+                }
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&part);
+                return Err(format!("获取 SHA256SUMS.txt 失败：{}", e));
+            }
+        }
+    }
+    if expected.is_empty() {
+        if let Some(d) = info.digest.strip_prefix("sha256:") {
+            if d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()) {
+                expected = d.to_ascii_lowercase();
+            }
+        }
+    }
+    if expected.is_empty() {
+        let _ = fs::remove_file(&part);
+        return Err("发布包缺少校验信息（未提供 SHA256SUMS.txt 或 digest），已取消更新".into());
+    }
+    let actual = match sha256_file(&part) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
+    };
+    if actual != expected {
+        let _ = fs::remove_file(&part);
+        return Err(format!(
+            "SHA-256 校验失败（期望 {}…，实际 {}…），已删除下载文件",
+            &expected[..12.min(expected.len())],
+            &actual[..12.min(actual.len())]
+        ));
+    }
+    let target = installer_path(base, &tag);
+    fs::rename(&part, &target).map_err(|e| format!("保存更新包失败：{}", e))?;
+    let _ = fs::write(marker_path(base, &tag), &expected);
+    set_status(
+        "downloaded",
+        &format!("v{} 更新包已下载并通过 SHA-256 校验，准备更新", tag),
+    );
+    Ok(())
+}
+
+fn check_inner(base: &Path) -> Result<(), String> {
+    set_status("checking", "正在检查更新…");
+    let info = fetch_release()?;
+    apply_release_info(&info);
+    let mut cfg = Config::load(base);
+    cfg.last_checked_at = now_secs();
+    cfg.latest_version = info.tag.clone();
+    cfg.save(base);
+    if !newer(&info.tag, CURRENT) {
+        set_status("idle", &format!("已是最新版本（v{}）", CURRENT));
+        return Ok(());
+    }
+    if cfg.skip_version == info.tag {
+        set_status("idle", &format!("新版本 v{} 已被跳过（可在更新设置里恢复）", info.tag));
+        return Ok(());
+    }
+    if is_downloaded(base, &info.tag) {
+        set_status("downloaded", &format!("新版本 v{} 已下载并通过校验，可更新", info.tag));
+        return Ok(());
+    }
+    set_status("idle", &format!("发现新版本 v{}（当前 v{}）", info.tag, CURRENT));
+    if cfg.auto_download {
+        return download_inner(base);
+    }
+    Ok(())
+}
+
+fn do_check(base: &Path) -> Result<(), String> {
+    if ACTING.swap(true, Ordering::SeqCst) {
+        return Err("正在检查或下载中，请稍候".into());
+    }
+    let res = check_inner(base);
+    ACTING.store(false, Ordering::SeqCst);
+    if let Err(e) = &res {
+        set_status("error", e);
+        log(base, &format!("检查更新失败：{}", e));
+    }
+    res
+}
+
+fn do_download(base: &Path) -> Result<(), String> {
+    if ACTING.swap(true, Ordering::SeqCst) {
+        return Err("正在检查或下载中，请稍候".into());
+    }
+    let res = download_inner(base);
+    ACTING.store(false, Ordering::SeqCst);
+    if let Err(e) = &res {
+        set_status("error", e);
+        log(base, &format!("下载更新失败：{}", e));
+    }
+    res
+}
+
+#[cfg(windows)]
+fn wps_running() -> bool {
+    let mut cmd = Command::new("tasklist");
+    cmd.args(["/FI", "IMAGENAME eq wps.exe", "/NH"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("wps.exe"),
+        Err(_) => false,
+    }
+}
+#[cfg(not(windows))]
+fn wps_running() -> bool {
+    false
+}
+
+fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
+    let exe = installer_path(base, ver);
+    let mut cmd = Command::new(&exe);
+    cmd.arg("--silent")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .current_dir(base);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let child = cmd.spawn().map_err(|e| format!("启动安装程序失败：{}", e))?;
+    Ok(child.id())
+}
+
+fn do_install(base: &Path) -> Result<(), String> {
+    let mut cfg = Config::load(base);
+    let ver = if cfg.latest_version.is_empty() {
+        let r = rt().lock().map_err(|_| "状态锁失败".to_string())?;
+        r.latest.clone()
+    } else {
+        cfg.latest_version.clone()
+    };
+    if ver.is_empty() || !newer(&ver, CURRENT) {
+        return Err("当前已是最新版本，无需更新".into());
+    }
+    if cfg.skip_version == ver {
+        return Err(format!("v{} 已被跳过；如需更新请先在更新设置里取消跳过", ver));
+    }
+    if !is_downloaded(base, &ver) {
+        return Err("更新包尚未下载或未通过校验，请先下载更新".into());
+    }
+    if wps_running() {
+        cfg.pending_install = true;
+        cfg.save(base);
+        set_status(
+            "idle",
+            "已计划更新：请先保存文档并完全退出 WPS，退出后会自动完成更新",
+        );
+        return Ok(());
+    }
+    cfg.pending_install = false;
+    cfg.save(base);
+    set_status("installing", "正在安装更新，请稍候…");
+    log(base, &format!("开始安装 v{}：{}", ver, installer_path(base, &ver).display()));
+    // 先让 HTTP 响应发出去，再启动安装器（安装器会结束本服务进程并覆盖文件）
+    let b = base.to_path_buf();
+    let b2 = base.to_path_buf();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        match spawn_installer(&b, &ver) {
+            Ok(pid) => log(&b2, &format!("已启动安装器 pid={} exe={}", pid, installer_path(&b2, &ver).display())),
+            Err(e) => {
+                set_status("error", &e);
+                log(&b2, &format!("{}", e));
+            }
+        }
+    });
+    Ok(())
+}
+
+fn status_json() -> String {
+    let base = base();
+    let cfg = Config::load(&base);
+    let r = rt().lock().unwrap_or_else(|e| e.into_inner());
+    let latest = if !r.latest.is_empty() {
+        r.latest.clone()
+    } else {
+        cfg.latest_version.clone()
+    };
+    let has_update = newer(&latest, CURRENT);
+    let skipped = has_update && cfg.skip_version == latest;
+    let downloaded = is_downloaded(&base, &latest);
+    let release_url = if !r.release_url.is_empty() {
+        r.release_url.clone()
+    } else if !latest.is_empty() {
+        format!("https://github.com/{}/releases/tag/v{}", REPO, latest)
+    } else {
+        String::new()
+    };
+    let status = if r.status.is_empty() { "idle".to_string() } else { r.status.clone() };
+    let installer_path_s = if downloaded {
+        installer_path(&base, &latest).to_string_lossy().to_string()
+    } else {
+        String::new()
+    };
+    json!({
+        "ok": true,
+        "current": CURRENT,
+        "latest": latest,
+        "hasUpdate": has_update,
+        "skipped": skipped,
+        "downloaded": downloaded,
+        "status": status,
+        "message": r.message,
+        "wpsRunning": wps_running(),
+        "pendingInstall": cfg.pending_install,
+        "lastCheckedAt": cfg.last_checked_at,
+        "releaseUrl": release_url,
+        "installerPath": installer_path_s,
+        "config": {
+            "autoCheck": cfg.auto_check,
+            "autoDownload": cfg.auto_download,
+            "autoInstall": cfg.auto_install,
+            "skipVersion": cfg.skip_version,
+        },
+    })
+    .to_string()
+}
+
+fn parse_bool(v: &Value, key: &str, dst: &mut bool) {
+    if let Some(b) = v.get(key).and_then(|x| x.as_bool()) {
+        *dst = b;
+    } else if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "on" | "yes" => *dst = true,
+            "0" | "false" | "off" | "no" => *dst = false,
+            _ => {}
+        }
+    }
+}
+
+fn apply_config(base: &Path, body: &str) -> Result<(), String> {
+    let v: Value = serde_json::from_str(body).map_err(|e| format!("设置参数不是合法 JSON：{}", e))?;
+    let mut cfg = Config::load(base);
+    let prev_auto_dl = cfg.auto_download;
+    parse_bool(&v, "autoCheck", &mut cfg.auto_check);
+    parse_bool(&v, "autoDownload", &mut cfg.auto_download);
+    parse_bool(&v, "autoInstall", &mut cfg.auto_install);
+    if let Some(b) = v.get("pendingInstall").and_then(|x| x.as_bool()) {
+        cfg.pending_install = b;
+    }
+    if let Some(s) = v.get("skipVersion").and_then(|x| x.as_str()) {
+        cfg.skip_version = s.trim().trim_start_matches('v').to_string();
+    }
+    if v.get("clearSkip").and_then(|x| x.as_bool()).unwrap_or(false) {
+        cfg.skip_version.clear();
+    }
+    cfg.save(base);
+    if !prev_auto_dl && cfg.auto_download {
+        // 刚打开自动下载：后台检查一次，有新版本就下载
+        let b = base.to_path_buf();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = do_check(&b);
+        });
+    }
+    Ok(())
+}
+
+/// 服务入口调用：启动后台更新检查线程
+pub fn init(base_dir: PathBuf) {
+    let _ = BASE.set(base_dir.clone());
+    // 清理上次异常退出留下的 .part
+    if let Ok(rd) = fs::read_dir(updates_dir(&base_dir)) {
+        for ent in rd.flatten() {
+            if ent.file_name().to_string_lossy().ends_with(".part") {
+                let _ = fs::remove_file(ent.path());
+            }
+        }
+    }
+    std::thread::spawn(move || {
+        // 启动稍等再检查，避免拖慢 WPS 打开
+        std::thread::sleep(Duration::from_secs(12));
+        let mut tick: u64 = 0;
+        loop {
+            tick += 1;
+            let cfg = Config::load(&base_dir);
+            // 1) 待安装 / 自动安装：只有 WPS 完全没在运行时才执行（绝不强杀 WPS）
+            let want_install = cfg.auto_install || cfg.pending_install;
+            if want_install && !ACTING.load(Ordering::SeqCst) {
+                let ver = cfg.latest_version.clone();
+                let installing = rt().lock().map(|r| r.status == "installing").unwrap_or(false);
+                if !installing
+                    && !ver.is_empty()
+                    && newer(&ver, CURRENT)
+                    && cfg.skip_version != ver
+                    && is_downloaded(&base_dir, &ver)
+                    && !wps_running()
+                {
+                    let mut cfg2 = Config::load(&base_dir);
+                    cfg2.pending_install = false;
+                    cfg2.save(&base_dir);
+                    set_status("installing", "正在自动安装更新，请稍候…");
+                    log(&base_dir, &format!("自动安装 v{}", ver));
+                    let b = base_dir.clone();
+                    let v2 = ver.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(800));
+                        match spawn_installer(&b, &v2) {
+                            Ok(pid) => log(&b, &format!("已启动安装器 pid={}", pid)),
+                            Err(e) => {
+                                set_status("error", &e);
+                                log(&b, &format!("{}", e));
+                            }
+                        }
+                    });
+                }
+            }
+            // 2) 自动检查（首次启动后约 12 秒，此后每 24 小时）
+            if cfg.auto_check && !ACTING.load(Ordering::SeqCst) {
+                let last = cfg.last_checked_at;
+                let due = last == 0 || now_secs() - last >= CHECK_INTERVAL_SECS;
+                let installing = rt().lock().map(|r| r.status == "installing").unwrap_or(false);
+                if due && !installing && tick % 3 == 1 {
+                    let _ = do_check(&base_dir);
+                }
+            }
+            std::thread::sleep(Duration::from_secs(4));
+        }
+    });
+}
+
+/// 处理 /update/* 请求；返回 (HTTP 状态码, JSON 字符串)
+pub fn handle(method: &str, path: &str, body: &str) -> Option<(u16, String)> {
+    let base = base();
+    match (method, path) {
+        ("GET", "/update/status") => Some((200, status_json())),
+        ("POST", "/update/config") => {
+            if let Err(e) = apply_config(&base, body) {
+                set_status("error", &e);
+                return Some((200, status_json()));
+            }
+            Some((200, status_json()))
+        }
+        ("POST", "/update/check") => {
+            if let Err(e) = do_check(&base) {
+                if !e.contains("正在检查或下载中") {
+                    set_status("error", &e);
+                }
+            }
+            Some((200, status_json()))
+        }
+        ("POST", "/update/download") => {
+            if let Err(e) = do_download(&base) {
+                if !e.contains("正在检查或下载中") {
+                    set_status("error", &e);
+                }
+            }
+            Some((200, status_json()))
+        }
+        ("POST", "/update/install") => {
+            if let Err(e) = do_install(&base) {
+                set_status("error", &e);
+            }
+            Some((200, status_json()))
+        }
+        (_, "/update/status" | "/update/config" | "/update/check" | "/update/download" | "/update/install") => {
+            Some((405, json!({"ok": false, "error": "method not allowed"}).to_string()))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ver_compare() {
+        assert!(newer("1.4.0", "1.3.3"));
+        assert!(newer("v1.4.0", "1.3.3"));
+        assert!(!newer("1.3.3", "1.3.3"));
+        assert!(!newer("1.2.9", "1.3.3"));
+        assert!(newer("1.10.0", "1.9.9"));
+    }
+
+    #[test]
+    fn sha256_known_vector() {
+        let mut h = Sha256::new();
+        h.update(b"abc");
+        assert_eq!(h.hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        // 跨块输入
+        let data = vec![b'a'; 1000];
+        let mut h2 = Sha256::new();
+        for chunk in data.chunks(37) {
+            h2.update(chunk);
+        }
+        let mut h3 = Sha256::new();
+        h3.update(b"");
+        assert_eq!(h3.hex(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(h2.hex().len(), 64);
+    }
+
+    #[test]
+    fn sums_parse() {
+        let t = "abc  \n1111111111111111111111111111111111111111111111111111111111111111  MathCraft-Setup-1.4.0.exe\n2222222222222222222222222222222222222222222222222222222222222222 *MathCraft-1.4.0-offline.zip\n";
+        assert_eq!(
+            parse_sums(t, "MathCraft-Setup-1.4.0.exe").unwrap(),
+            "1111111111111111111111111111111111111111111111111111111111111111"
+        );
+        assert_eq!(
+            parse_sums(t, "MathCraft-1.4.0-offline.zip").unwrap(),
+            "2222222222222222222222222222222222222222222222222222222222222222"
+        );
+        assert!(parse_sums(t, "nope.exe").is_none());
+    }
+}
