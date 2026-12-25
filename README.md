@@ -5,7 +5,7 @@ MathCraft 是一个本地离线的公式编辑器：**LaTeX 源码输入 + 实�
 
 - 引擎内核（`engine/`）是纯 Rust 的 `eqx` crate：LaTeX 子集解析 → 排版 → 渲染 PNG；可被其它外壳复用。
 - WPS 版外壳在 `wps/`：`eqx → WASM`、任务窗格网页、本地服务（127.0.0.1:8799）、离线安装器。
-- 当前版本：**1.3.0**（`v1.3.0` tag）。
+- 当前版本：**1.3.1**（`v1.3.1` tag）。
 
 ## 目录结构
 
@@ -54,10 +54,10 @@ MathCraft/
 
 ## 安装 / 卸载
 
-- 安装（先完全退出 WPS）：`MathCraft-Setup-1.3.0.exe`（静默：`--silent`）。
+- 安装（先完全退出 WPS）：`MathCraft-Setup-1.3.1.exe`（静默：`--silent`）。
   - 解到 `%LOCALAPPDATA%\MathCraft`；写 `%APPDATA%\kingsoft\wps\jsaddons\publish.xml`（加载项名 `MathCraftWps`，旧条目清掉）；
   - 注册开机自启 `HKCU\...\Run\MathCraftService`；拉起本地服务 8799；开启 WPS 文字「显示功能区分组名」（保证自定义选项卡与内置选项卡等高）。
-- 卸载：`%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd` 或 `MathCraft-Setup-1.3.0.exe --uninstall`。
+- 卸载：`%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd` 或 `MathCraft-Setup-1.3.1.exe --uninstall`。
 - 浏览器本地预览（不需要 WPS）：
   ```bash
   cd wps/addon
@@ -90,6 +90,8 @@ mathcraft-cli list    --docx in.docx
 mathcraft-cli insert  --docx in.docx --out out.docx --latex "\frac{a}{b}"            # 行内，文末
 mathcraft-cli insert  --docx in.docx --out out.docx --latex "E=mc^2" --after "设函数"
 mathcraft-cli insert  --docx in.docx --out out.docx --latex "\sum_{i=1}^n i^2" --display   # 行间居中新段
+mathcraft-cli insert  --docx in.docx --out out.docx --cell 1,2 --latex "\pi r^2"       # 表格第 1 行第 2 列内
+mathcraft-cli insert  --docx in.docx --out out.docx --cell 2,2 --display --latex "\frac{4}{3}\pi r^3"  # 单元格内行间
 mathcraft-cli replace --docx in.docx --out out.docx --index 1 --latex "\sqrt{ab}-2-1"
 mathcraft-cli replace --docx in.docx --out out.docx --match "旧LaTeX" --latex "新LaTeX" --size 12
 mathcraft-cli render  --latex "x^2+y^2" --out f.png
@@ -97,8 +99,10 @@ mathcraft-cli render  --latex "x^2+y^2" --out f.png
 
 - 写入 PNG 到 `word/media/`，alt=`formula:v1:<base64 JSON>`，行内按基线写 `w:position`（与编辑器一致）。
 - `--out` 输出新文件，或 `--in-place` 原地修改；成功打印一行 JSON，失败非 0 退出。
-- 限制：只改磁盘文件（WPS 正开着的文档先关闭/另存再改）；定位用「文末 / 第 N 个正文段落 / 第一个包含指定文字的 run 之后」；
-  不改动表格内段落（`--para` 只数正文段落）。
+- 定位：`--at end`（文末）、`--para N`（第 N 个正文段落，0 起，表格内段落不计）、`--after "文字"`（首个包含该文字的 run 之后，
+  表格单元格内文字也可以）、`--cell R,C`（顶层表格第 R 行第 C 列，行列从 1 起；行内插到单元格末尾，`--display` 在单元格内另起居中段）。
+- 表格：`list` 列出表格内公式并带 `inTable/row/col`；`replace` 可按 `--index` 或 `--match` 替换表格内公式。
+- 限制：只改磁盘文件（WPS 正开着的文档先关闭/另存再改）；合并单元格按实际格子（不是 gridSpan 列号）计列。
 
 ## 复用引擎（给 WordCraft 等）
 
@@ -109,4 +113,4 @@ mathcraft-cli render  --latex "x^2+y^2" --out f.png
 ## 版本约定
 
 - 版本号三处同步：`wps/installer/Cargo.toml`、`wps/service/Cargo.toml`、`wps/addon/package.json`（以及窗格标题/安装器 `VERSION`）。
-- 每次发版：改版本 → `tools\build-wps.ps1` → 打 zip → commit + tag（如 `v1.3.0`）。
+- 每次发版：改版本 → `tools\build-wps.ps1` → 打 zip → commit + tag（如 `v1.3.1`）。

@@ -1,5 +1,11 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.3.0 · Windows 64 位 · 离线安装包
+版本 1.3.1 · Windows 64 位 · 离线安装包
+
+1.3.1 更新要点
+  · mathcraft-cli 支持表格：新增 --cell 行,列（从 1 起，顶层表格）定位到单元格，
+    行内公式插到单元格末尾，行间公式在单元格内另起居中段
+  · --after "文字" 也能命中表格单元格里的文字（行间在单元格内另起段，不再产生非法嵌套段落）
+  · list 输出增加 inTable / row / col 字段；replace 本来就支持表格内公式，可用 index 或 match
 
 1.3.0 更新要点
   · 新增无窗口命令行 mathcraft-cli（装在 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe）：
@@ -16,7 +22,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.3.0.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.3.1.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -40,7 +46,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.3.0.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.3.1.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -85,7 +91,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 四、卸载
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 · 运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd（或
-  「MathCraft-Setup-1.3.0.exe --uninstall」）。
+  「MathCraft-Setup-1.3.1.exe --uninstall」）。
 · 卸载会：停止本地服务、删除开机自启项、从 publish.xml 移除 MathCraftWps、
   删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
 
@@ -98,11 +104,16 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 · 查看文档里的公式：
     mathcraft-cli list --docx 文件.docx
-    → JSON：{count, formulas:[{index, latex, fontSize, display, positionHalfPt, paragraphIndex}]}
+    → JSON：{count, formulas:[{index, latex, fontSize, display, positionHalfPt, paragraphIndex, inTable, row, col}]}
 · 插入行内公式（默认放到最后一段末尾）：
     mathcraft-cli insert --docx 输入.docx --out 输出.docx --latex "\frac{a}{b}"
 · 在指定文字后面插入行内公式：
     mathcraft-cli insert --docx in.docx --out out.docx --latex "E=mc^2" --after "设函数"
+· 在表格单元格里写公式（表格行列从 1 起；--cell 用于顶层表格）：
+    mathcraft-cli insert --docx in.docx --out out.docx --cell 1,2 --latex "\pi r^2"            # 行内，单元格末尾
+    mathcraft-cli insert --docx in.docx --out out.docx --cell 2,2 --latex "\frac{4}{3}\pi r^3" --display  # 行间，单元格内新起居中段
+    mathcraft-cli insert --docx in.docx --out out.docx --after "S=" --latex "\pi r^2"        # 表格内文字后也支持
+    · 表格内的公式同样能用 list 查看（inTable/row/col）和 replace 替换（--index 或 --match）。
 · 插入行间公式（自动新建居中段落，放在指定段落之后 / 文末）：
     mathcraft-cli insert --docx in.docx --out out.docx --latex "\int_0^1 x^2\,dx=\frac{1}{3}" --display
     mathcraft-cli insert --docx in.docx --out out.docx --latex "..." --display --para 2
@@ -114,6 +125,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
     mathcraft-cli render --latex "x^2+y^2" --out f.png [--size 12] [--display]
 · 成功输出一行 JSON；失败 stderr 报错并非 0 退出；--help 有完整说明。
 · 注意：只能改磁盘上的 .docx；若 WPS 正打开该文件，请先关闭或另存副本，改完再打开。
+  表格内定位按单元格格子计数（合并单元格按实际格子算，不是 gridSpan 列号）。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 六、常见问题

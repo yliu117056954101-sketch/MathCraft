@@ -3,7 +3,7 @@
 //! 子命令：
 //!   list    --docx FILE
 //!   insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display]
-//!           [--at end | --after "文字" | --para N]
+//!           [--at end | --after "文字" | --para N | --cell R,C]
 //!   replace --docx IN (--out OUT | --in-place) --latex NEW (--index N | --match "旧LaTeX")
 //!           [--size 12] [--display | --inline]
 //!   render  --latex TEX --out FILE.png [--size 12] [--display]
@@ -21,7 +21,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.3.0";
+const VERSION: &str = "1.3.1";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -75,15 +75,18 @@ fn print_help() {
 用法：
   mathcraft-cli list    --docx FILE
   mathcraft-cli insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display]
-                        [--at end | --after "文字" | --para N]
+                        [--at end | --after "文字" | --para N | --cell R,C]
   mathcraft-cli replace --docx IN (--out OUT | --in-place) --latex NEW
                         (--index N | --match "旧LaTeX") [--size 12] [--display | --inline]
   mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display]
 
 说明：
   · 默认行内公式，插到目标位置；--display 会新建一个居中段落放行间公式。
-  · 定位（insert）：--at end 追加到最后一段末尾（默认）；--para N 插到第 N 个正文段落末尾（0 起）；
-    --after "文字" 在第一个包含该文字的文本后面插入（行内：紧随其后；行间：在该段之后新起一段）。
+  · 定位（insert）：--at end 追加到最后一段末尾（默认）；--para N 插到第 N 个正文段落末尾（0 起，表格内段落不计）；
+    --after "文字" 在第一个包含该文字的文本后面插入（行内：紧随其后；行间：在该段之后新起一段）；
+    表格单元格里的文字同样适用（--display 会在单元格内另起居中段）。
+    --cell R,C 表格第 R 行第 C 列（均从 1 起，仅顶层表格）：行内插到该单元格末尾，行间在该单元格内新起居中段。
+  · 表格：list 会列出表格内公式（inTable/row/col），replace 可按 index 或 match 替换表格内公式。
   · replace：--index N 按 list 的序号替换；--match 按旧公式 LaTeX 精确匹配第一个。
     新公式默认沿用旧公式的字号/行内行间，可用 --size / --display / --inline 覆盖。
   · 写入 PNG 内嵌在 word/media/，alt 写 formula:v1:<base64 JSON>，行内公式按基线写 w:position，
@@ -401,6 +404,170 @@ fn scan_paragraphs(xml: &str) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+/// 顶层表格的单元格（行/列均从 1 起）；start/end 为 `<w:tc ...>...</w:tc>` 范围
+struct TableCell {
+    row: usize,
+    col: usize,
+    start: usize,
+    end: usize,
+}
+
+/// 扫描正文顶层表格的单元格（嵌套表格不计入 --cell 行列）
+fn scan_table_cells(xml: &str) -> Vec<TableCell> {
+    let bytes = xml.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut tbl_depth = 0usize;
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut cell_start: Option<usize> = None;
+    while let Some(lt) = find_from(xml, i, "<") {
+        let te = match tag_end(bytes, lt + 1) {
+            Some(e) => e,
+            None => break,
+        };
+        let tag = &xml[lt..=te];
+        let closing = tag.starts_with("</");
+        let name = tag_name(tag);
+        let self_close = tag.ends_with("/>");
+        i = te + 1;
+        if name == "w:tbl" {
+            if closing {
+                if tbl_depth > 0 {
+                    tbl_depth -= 1;
+                }
+            } else if !self_close {
+                tbl_depth += 1;
+                if tbl_depth == 1 {
+                    row = 0;
+                    col = 0;
+                }
+            }
+            continue;
+        }
+        if tbl_depth != 1 {
+            continue;
+        }
+        if name == "w:tr" {
+            if !closing && !self_close {
+                row += 1;
+                col = 0;
+            }
+        } else if name == "w:tc" {
+            if closing {
+                if let Some(start) = cell_start.take() {
+                    out.push(TableCell { row, col, start, end: te + 1 });
+                }
+            } else if !self_close {
+                col += 1;
+                cell_start = Some(lt);
+            }
+        }
+    }
+    out
+}
+
+fn find_cell(xml: &str, row: usize, col: usize) -> Result<TableCell, String> {
+    let cells = scan_table_cells(xml);
+    if cells.is_empty() {
+        return Err("文档里没有表格（--cell 只能用于表格单元格）".into());
+    }
+    let max_row = cells.iter().map(|c| c.row).max().unwrap_or(0);
+    cells
+        .into_iter()
+        .find(|c| c.row == row && c.col == col)
+        .ok_or_else(|| format!("找不到单元格（第 {} 行 第 {} 列）；表格共 {} 行，行列从 1 起", row, col, max_row))
+}
+
+/// 单元格内直接包含的段落范围（跳过嵌套表格内的段落）；返回 (start, end_exclusive)
+fn cell_paragraphs(xml: &str, cell: &TableCell) -> Vec<(usize, usize)> {
+    let slice = &xml[cell.start..cell.end];
+    let bytes = slice.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut p_depth = 0usize;
+    let mut tbl_depth = 0usize;
+    let mut cur: Option<usize> = None;
+    while let Some(lt) = find_from(slice, i, "<") {
+        let te = match tag_end(bytes, lt + 1) {
+            Some(e) => e,
+            None => break,
+        };
+        let tag = &slice[lt..=te];
+        let closing = tag.starts_with("</");
+        let name = tag_name(tag);
+        let self_close = tag.ends_with("/>");
+        i = te + 1;
+        if name == "w:p" {
+            if closing {
+                if p_depth > 0 {
+                    p_depth -= 1;
+                }
+                if p_depth == 0 && tbl_depth == 0 {
+                    if let Some(st) = cur.take() {
+                        out.push((cell.start + st, cell.start + te + 1));
+                    }
+                }
+            } else if self_close {
+                if p_depth == 0 && tbl_depth == 0 {
+                    out.push((cell.start + lt, cell.start + te + 1));
+                }
+            } else {
+                if p_depth == 0 && tbl_depth == 0 {
+                    cur = Some(lt);
+                }
+                p_depth += 1;
+            }
+        } else if name == "w:tbl" {
+            if closing {
+                if tbl_depth > 0 {
+                    tbl_depth -= 1;
+                }
+            } else if !self_close && p_depth == 0 {
+                tbl_depth += 1;
+            }
+        }
+    }
+    out
+}
+
+/// 包含指定偏移的最内层段落范围（含表格单元格内的段落、文本框内嵌套段落）
+fn enclosing_paragraph(xml: &str, pos: usize) -> Option<(usize, usize)> {
+    let bytes = xml.as_bytes();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut best: Option<(usize, usize)> = None;
+    let mut i = 0usize;
+    while let Some(lt) = find_from(xml, i, "<") {
+        let te = match tag_end(bytes, lt + 1) {
+            Some(e) => e,
+            None => break,
+        };
+        let tag = &xml[lt..=te];
+        let closing = tag.starts_with("</");
+        let name = tag_name(tag);
+        let self_close = tag.ends_with("/>");
+        i = te + 1;
+        if name != "w:p" {
+            continue;
+        }
+        if closing {
+            if let Some(st) = stack.pop() {
+                let end = te + 1;
+                if st <= pos && pos < end && best.map_or(true, |(bs, _)| st >= bs) {
+                    best = Some((st, end));
+                }
+            }
+        } else if self_close {
+            if lt <= pos && pos < te + 1 && best.map_or(true, |(bs, _)| lt >= bs) {
+                best = Some((lt, te + 1));
+            }
+        } else {
+            stack.push(lt);
+        }
+    }
+    best
 }
 
 /// 在正文里找第一个包含 `pattern` 的 `<w:t>`；返回 (所属段落起, 所属段落止, 该文本所在 run 的结束位置)
@@ -789,14 +956,44 @@ enum Anchor {
     End,
     Para(usize),
     After(String),
+    Cell(usize, usize),
+}
+
+fn parse_cell_arg(s: &str) -> Result<(usize, usize), String> {
+    let parts: Vec<&str> = s.split(|ch| ch == ',' || ch == '，').collect();
+    if parts.len() != 2 {
+        return Err(format!("--cell 需要 \"行,列\"（从 1 起），收到：{}", s));
+    }
+    let r: usize = parts[0]
+        .trim()
+        .parse()
+        .map_err(|_| format!("--cell 行列需为正整数，收到：{}", s))?;
+    let c: usize = parts[1]
+        .trim()
+        .parse()
+        .map_err(|_| format!("--cell 行列需为正整数，收到：{}", s))?;
+    if r == 0 || c == 0 {
+        return Err(format!("--cell 行列从 1 起（如 --cell 1,2），收到：{}", s));
+    }
+    Ok((r, c))
 }
 
 fn parse_anchor(a: &Args) -> Result<Anchor, String> {
     let after = a.get("after").map(|s| s.to_string());
     let para = a.opt_usize("para")?;
     let at = a.get("at");
+    let cell = match a.get("cell") {
+        Some(v) => Some(parse_cell_arg(v)?),
+        None => None,
+    };
     if after.is_some() && para.is_some() {
         return Err("--after 与 --para 只能选一个".into());
+    }
+    if cell.is_some() && (after.is_some() || para.is_some()) {
+        return Err("--cell 不能与 --after / --para 同时使用".into());
+    }
+    if let Some((r, c)) = cell {
+        return Ok(Anchor::Cell(r, c));
     }
     if let Some(after_text) = after {
         if after_text.is_empty() {
@@ -864,6 +1061,7 @@ fn cmd_list(a: &Args) -> Result<Value, String> {
     let docx = a.need("docx")?;
     let ctx = Ctx::load(Path::new(docx))?;
     let paras = scan_paragraphs(&ctx.doc_xml);
+    let cells = scan_table_cells(&ctx.doc_xml);
     let hits = scan_formulas(&ctx.doc_xml);
     let items: Vec<Value> = hits
         .iter()
@@ -872,6 +1070,9 @@ fn cmd_list(a: &Args) -> Result<Value, String> {
             let para_idx = paras
                 .iter()
                 .position(|&(s, e)| s <= h.draw_start && h.draw_start < e);
+            let tcell = cells
+                .iter()
+                .find(|c| c.start <= h.draw_start && h.draw_start < c.end);
             json!({
                 "index": i,
                 "latex": h.latex,
@@ -879,6 +1080,9 @@ fn cmd_list(a: &Args) -> Result<Value, String> {
                 "display": h.display,
                 "positionHalfPt": h.pos_half_pt.unwrap_or(0),
                 "paragraphIndex": para_idx,
+                "inTable": tcell.is_some(),
+                "row": tcell.map(|c| c.row),
+                "col": tcell.map(|c| c.col),
             })
         })
         .collect();
@@ -924,38 +1128,62 @@ fn cmd_insert(a: &Args) -> Result<Value, String> {
                 e
             }
             Anchor::After(text) => {
-                let (_, pe, _) = find_text_run(xml, text)
+                let (_, _, run_end) = find_text_run(xml, text)
                     .ok_or_else(|| format!("文档里没找到文字：{}", text))?;
-                pe
+                // 段落可能在表格单元格里：用最内层包含 run_end 的段落，插到该段之后（单元格内合法）
+                enclosing_paragraph(xml, run_end).map(|(_, e)| e).unwrap_or(run_end)
+            }
+            Anchor::Cell(r, c) => {
+                let cell = find_cell(xml, *r, *c)?;
+                let cps = cell_paragraphs(xml, &cell);
+                cps.last()
+                    .map(|&(_, e)| e)
+                    .unwrap_or(cell.end - "</w:tc>".len())
             }
         };
         xml.insert_str(insert_at, &new_p);
     } else {
-        let insert_at = match &anchor {
+        let (insert_at, wrap_in_para) = match &anchor {
             Anchor::End => {
                 if let Some(&(_, e)) = paras.last() {
                     // 插在最后一个正文段落的 </w:p> 之前
-                    find_from(xml, e.saturating_sub(6), "</w:p>")
+                    let p = find_from(xml, e.saturating_sub(6), "</w:p>")
                         .filter(|&p| p < e)
-                        .unwrap_or(e)
+                        .unwrap_or(e);
+                    (p, false)
                 } else {
-                    body_insert_pos_for_new_paragraph(xml)
+                    (body_insert_pos_for_new_paragraph(xml), true)
                 }
             }
             Anchor::Para(n) => {
                 let &(_, e) = paras
                     .get(*n)
                     .ok_or_else(|| format!("--para {} 超出范围（共 {} 个正文段落，0 起）", n, paras.len()))?;
-                find_from(xml, e.saturating_sub(6), "</w:p>").filter(|&p| p < e).unwrap_or(e)
+                let p = find_from(xml, e.saturating_sub(6), "</w:p>").filter(|&p| p < e).unwrap_or(e);
+                (p, false)
             }
             Anchor::After(text) => {
                 let (_, _, run_end) = find_text_run(xml, text)
                     .ok_or_else(|| format!("文档里没找到文字：{}", text))?;
-                run_end
+                (run_end, false)
+            }
+            Anchor::Cell(r, c) => {
+                let cell = find_cell(xml, *r, *c)?;
+                let cps = cell_paragraphs(xml, &cell);
+                match cps.last() {
+                    Some(&(_, e)) => {
+                        // 插到单元格内最后一段的 </w:p> 之前
+                        let p = find_from(xml, e.saturating_sub(6), "</w:p>")
+                            .filter(|&p| p < e)
+                            .unwrap_or(e);
+                        (p, false)
+                    }
+                    // 空单元格（无段落）：直接补一个含公式的段落，保证 w:tc 以块级元素结束
+                    None => (cell.end - "</w:tc>".len(), true),
+                }
             }
         };
-        // 无段落可放时，作为新段落插入
-        if paras.is_empty() && matches!(anchor, Anchor::End) {
+        if wrap_in_para {
             let new_p = format!("<w:p>{}</w:p>", run);
             xml.insert_str(insert_at, &new_p);
         } else {
