@@ -61,6 +61,10 @@ pub enum Node {
     Color { color: [u8; 3], body: Box<Node> },
     /// multline 环境：首行左对齐、末行右对齐、中间行居中
     Multline { rows: Vec<Vec<Node>> },
+    /// \label{name}：零尺寸标签（编号/交叉引用用；不绘制、不占位）
+    Label { name: String },
+    /// 带编号公式：\tag{编号} / \tag*{编号}（顶层把 \tag 摘出并包裹整条公式；默认右侧画 (编号)）
+    Tagged { body: Box<Node>, tag: String, star: bool },
 }
 
 impl Node {

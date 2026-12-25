@@ -1,5 +1,12 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.6.5 · Windows 64 位 · 离线安装包
+版本 1.6.6 · Windows 64 位 · 离线安装包
+
+1.6.6 更新要点（公式编号 + 交叉引用）
+  · 引擎：\tag{编号} / \tag*{编号}（顶层）渲染为右侧编号（默认带圆括号），\label{name} 为零尺寸标签；
+    正体文本（\text/\mathrm）保留原连字符 -（不再变成数学减号 −）。
+  · CLI number：给行间公式编号（\tag{编号} 写进公式并重绘；--start N / --force 重排已有编号 /
+    --style continuous|chapter|section 按 1/2 级标题数字自动分章分节 / --sep .|- / --update-refs 同时刷新引用）。
+  · CLI refs：按公式的 \tag 与 \label 刷新正文占位 {ref:name} → 编号、{eqref:name} → (编号)；未解析的保留并列出。
 
 1.6.5 更新要点（长公式自动断行 + aligned 多列对齐增强）
   · 引擎 wrap_display(node, font, max_width_em)：行间公式超过最大宽度时自动折行，优先断在关系符/二元运算符后，
@@ -507,8 +514,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.6.5 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.5。
+  update --skip 1.6.6 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.6。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

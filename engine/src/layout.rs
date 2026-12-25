@@ -207,6 +207,8 @@ pub fn layout(node: &Node, font: &Font, style: Style) -> LayoutBox {
         Node::BigDelim { ch, level } => layout_bigdelim(ch, *level, font, style),
         Node::Color { color, body } => layout(body, font, Style { color: Some(*color), ..style }),
         Node::Multline { rows } => layout_multline(rows, font, style),
+        Node::Label { .. } => LayoutBox::default(),
+        Node::Tagged { body, tag, star } => layout_tagged(body, tag, *star, font, style),
     }
 }
 
@@ -226,11 +228,15 @@ fn layout_sym(s: &str, font: &Font, style: Style, italicize: bool) -> LayoutBox 
     let sz = style.size;
     let mut first = true;
     for ch in s.chars() {
-        // 数学里的减号/星号用专用字形
-        let ch = match ch {
-            '-' => '−',
-            '*' => '∗',
-            _ => ch,
+        // 数学里的减号/星号用专用字形；\text / \mathrm 等正体文本保留原字符（连字符 - 不变成数学减号 −）
+        let ch = if italicize {
+            match ch {
+                '-' => '−',
+                '*' => '∗',
+                _ => ch,
+            }
+        } else {
+            ch
         };
         let italic = italicize && is_italic_char(ch);
         let Some(base_gid) = font.glyph_variant(ch, italic, style.variant) else { continue };
@@ -1237,6 +1243,24 @@ pub fn wrap_display(node: &Node, font: &Font, max_width_em: f32) -> Node {
         .map(|idx| vec![Node::Row(idx.into_iter().map(|j| items[j].clone()).collect())])
         .collect();
     Node::Multline { rows }
+}
+
+/// 带编号公式：正文照常排版，右侧间隔 1em 画编号（默认加圆括号，\tag* 不加）
+fn layout_tagged(body: &Node, tag: &str, star: bool, font: &Font, style: Style) -> LayoutBox {
+    let sz = style.size;
+    let body_box = layout(body, font, Style { display: style.display, ..style });
+    let text = if star { tag.to_string() } else { format!("({})", tag) };
+    let tag_box = layout(&Node::Text(text), font, Style { display: false, size: sz, cramped: false, ..style });
+    let gap = 1.0 * sz;
+    let dx_tag = body_box.width + gap;
+    let mut out = LayoutBox::default();
+    out.push_slot(SlotKind::DecorBase, &body_box, 0.0, 0.0);
+    hbox_append(&mut out, body_box.clone(), 0.0, 0.0);
+    hbox_append(&mut out, tag_box.clone(), dx_tag, 0.0);
+    out.width = dx_tag + tag_box.width;
+    out.ascent = body_box.ascent.max(tag_box.ascent);
+    out.descent = body_box.descent.max(tag_box.descent);
+    out
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.6.5";
+const VERSION: &str = "1.6.6";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -62,12 +62,14 @@ fn run(args: &[String]) -> i32 {
         "redraw" => cmd_batch_redraw(&a),
         "retex" => cmd_batch_retex(&a),
         "tex2formula" => cmd_tex2formula(&a),
+        "number" => cmd_number(&a),
+        "refs" => cmd_refs(&a),
         "update" => cmd_update(&a),
         "fix-baseline" => cmd_fix_baseline(&a),
         "doctor" => cmd_doctor(&a),
         "pane" => cmd_pane(&a),
         _ => Err(format!(
-            "未知命令：{}（可用：list / insert / replace / redraw / retex / tex2formula / render / fix-baseline / update / doctor / pane）",
+            "未知命令：{}（可用：list / insert / replace / redraw / retex / tex2formula / number / refs / render / fix-baseline / update / doctor / pane）",
             cmd
         )),
     };
@@ -105,6 +107,12 @@ fn print_help() {
                             对全文公式的 LaTeX 做字面替换并重绘受影响公式（渲染失败保留原公式并列入 skipped）
   mathcraft-cli tex2formula --docx FILE (--out OUT.docx | --in-place) [--size 12] [--dry-run]
                             扫描正文文本里的 LaTeX 定界符（$…$ / $$…$$ / \(…\) / \[…\]）批量转成公式图片（同一 run 内）
+  mathcraft-cli number  --docx FILE (--out OUT.docx | --in-place) [--style continuous|chapter|section] [--sep .] [--start N]
+                            [--force] [--update-refs] [--dry-run]
+                            给行间公式编号（\tag{{编号}} 写进公式右侧；--force 重排已有编号；chapter/section 按 1/2 级标题数字自动分章；
+                            --update-refs 同时刷新正文里的 {{ref:name}}/{{eqref:name}} 引用）
+  mathcraft-cli refs    --docx FILE (--out OUT.docx | --in-place) [--dry-run]
+                            按公式的 \tag{{编号}} 与 \label{{name}} 刷新正文里的 {{ref:name}}（编号）/ {{eqref:name}}（(编号)）引用
   mathcraft-cli fix-baseline --docx IN (--out OUT | --in-place)
   mathcraft-cli update  [--check | --download | --install]
                         [--auto-check on|off] [--auto-download on|off] [--auto-install on|off]
@@ -2512,6 +2520,416 @@ fn cmd_tex2formula(a: &Args) -> Result<Value, String> {
     }))
 }
 
+// ---------------- 公式编号与交叉引用（number / refs） ----------------
+
+/// 拆出顶层 \tag{...} / \tag*{...}：返回 (去掉 tag 的 LaTeX, Some(编号文本))
+fn split_top_tag(latex: &str) -> (String, Option<String>) {
+    let b = latex.as_bytes();
+    let mut depth = 0i32;
+    let mut env = 0i32;
+    let mut i = 0usize;
+    let mut cuts: Vec<(usize, usize)> = Vec::new();
+    let mut tag_text: Option<String> = None;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            let mut j = i + 1;
+            if b[j].is_ascii_alphabetic() {
+                while j < b.len() && b[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                let name = &latex[i + 1..j];
+                match name {
+                    "begin" => {
+                        if depth == 0 {
+                            env += 1;
+                        }
+                    }
+                    "end" => {
+                        if depth == 0 && env > 0 {
+                            env -= 1;
+                        }
+                    }
+                    "tag" if depth == 0 && env == 0 => {
+                        let mut k = j;
+                        if k < b.len() && b[k] == b'*' {
+                            k += 1;
+                        }
+                        while k < b.len() && (b[k] == b' ' || b[k] == b'\t') {
+                            k += 1;
+                        }
+                        if k < b.len() && b[k] == b'{' {
+                            let start = k;
+                            let mut d = 0i32;
+                            while k < b.len() {
+                                if b[k] == b'{' {
+                                    d += 1;
+                                } else if b[k] == b'}' {
+                                    d -= 1;
+                                    if d == 0 {
+                                        k += 1;
+                                        break;
+                                    }
+                                }
+                                k += 1;
+                            }
+                            if k > start + 1 && k <= b.len() && b[k - 1] == b'}' {
+                                let txt = latex[start + 1..k - 1].trim().to_string();
+                                if !txt.is_empty() {
+                                    tag_text = Some(txt);
+                                }
+                                cuts.push((i, k));
+                            }
+                        }
+                        i = k;
+                        continue;
+                    }
+                    _ => {}
+                }
+                i = j;
+                continue;
+            } else {
+                i += 2;
+                continue;
+            }
+        }
+        if b[i] == b'{' {
+            depth += 1;
+        } else if b[i] == b'}' {
+            depth -= 1;
+        }
+        i += 1;
+    }
+    if cuts.is_empty() {
+        return (latex.to_string(), None);
+    }
+    let mut out = String::new();
+    let mut pos = 0usize;
+    for (s, e) in cuts {
+        out.push_str(&latex[pos..s]);
+        pos = e;
+    }
+    out.push_str(&latex[pos..]);
+    (out.trim_end().to_string(), tag_text)
+}
+
+/// 找出 LaTeX 里所有 \label{name}
+fn find_labels(latex: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = latex[from..].find("\\label{") {
+        let s = from + rel + "\\label{".len();
+        let Some(e) = latex[s..].find('}') else { break };
+        let name = latex[s..s + e].trim().to_string();
+        if !name.is_empty() {
+            out.push(name);
+        }
+        from = s + e + 1;
+    }
+    out
+}
+
+/// 编号文本规范化成引用里显示的形式：去掉外层圆括号
+fn norm_ref_num(tag: &str) -> String {
+    let t = tag.trim();
+    if t.len() >= 2 && t.starts_with('(') && t.ends_with(')') {
+        t[1..t.len() - 1].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+/// 扫描 1/2 级标题段落（pStyle 含 heading1/标题1 等）：(段落起始位置, 级别, 标题里的第一个整数)
+fn scan_headings(xml: &str) -> Vec<(usize, u8, Option<i64>)> {
+    let mut out = Vec::new();
+    for (ps, pe) in scan_paragraphs(xml) {
+        let block = &xml[ps..pe];
+        let style = find_from(block, 0, "<w:pStyle").and_then(|p| {
+            let te = tag_end(block.as_bytes(), p + 1)?;
+            attr_of_tag(&block[p..=te], "w:val")
+        });
+        let Some(st) = style else { continue };
+        let low = st.to_ascii_lowercase();
+        let level: u8 = if low.contains("heading1") || low.contains("标题 1") || low.contains("标题1") || low == "1" {
+            1
+        } else if low.contains("heading2") || low.contains("标题 2") || low.contains("标题2") || low == "2" {
+            2
+        } else {
+            continue;
+        };
+        let mut text = String::new();
+        let mut i = 0usize;
+        while let Some(p) = find_from(block, i, "<w:t") {
+            let na = block.as_bytes().get(p + 4).copied();
+            if !matches!(na, Some(b'>') | Some(b' ')) {
+                i = p + 4;
+                continue;
+            }
+            let Some(te) = tag_end(block.as_bytes(), p + 1) else { break };
+            let cs = te + 1;
+            let Some(rel) = block[cs..].find("</w:t>") else { break };
+            let ce = cs + rel;
+            text.push_str(&xml_unescape(&block[cs..ce]));
+            i = ce + 6;
+        }
+        let digits: String = text
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        out.push((ps, level, digits.parse::<i64>().ok()));
+    }
+    out
+}
+
+/// 刷新正文 <w:t> 里的引用占位：{eqref:name} → (编号)，{ref:name} → 编号；未解析的保留原样并记录
+fn update_ref_tokens(xml: &str, map: &BTreeMap<String, String>) -> (String, usize, Vec<String>) {
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut replaced = 0usize;
+    let mut unresolved: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while let Some(p) = find_from(xml, i, "<w:t") {
+        let na = xml.as_bytes().get(p + 4).copied();
+        if !matches!(na, Some(b'>') | Some(b' ')) {
+            i = p + 4;
+            continue;
+        }
+        let Some(te) = tag_end(xml.as_bytes(), p + 1) else { break };
+        let cs = te + 1;
+        let Some(rel) = xml[cs..].find("</w:t>") else { break };
+        let ce = cs + rel;
+        i = ce + 6;
+        let raw = &xml[cs..ce];
+        if !raw.contains("{eqref:") && !raw.contains("{ref:") {
+            continue;
+        }
+        let text = xml_unescape(raw);
+        let b = text.as_bytes();
+        let mut k = 0usize;
+        let mut out = String::new();
+        let mut changed = false;
+        while k < b.len() {
+            if b[k] == b'{' {
+                let mut handled = false;
+                for (tok, wrap) in [("{eqref:", true), ("{ref:", false)] {
+                    if text[k..].starts_with(tok) {
+                        let body = &text[k + tok.len()..];
+                        if let Some(end) = body.find('}') {
+                            let name = body[..end].trim().to_string();
+                            let total = tok.len() + end + 1;
+                            if let Some(v) = map.get(&name) {
+                                if wrap {
+                                    out.push('(');
+                                    out.push_str(v);
+                                    out.push(')');
+                                } else {
+                                    out.push_str(v);
+                                }
+                                replaced += 1;
+                                changed = true;
+                            } else {
+                                unresolved.push(name);
+                                out.push_str(&text[k..k + total]);
+                            }
+                            k += total;
+                            handled = true;
+                            break;
+                        }
+                    }
+                }
+                if handled {
+                    continue;
+                }
+            }
+            let ch = text[k..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            k += ch.len_utf8();
+        }
+        if changed {
+            edits.push((cs, ce, xml_escape_text(&out)));
+        }
+    }
+    let mut outxml = xml.to_string();
+    for (s, e, rep) in edits.into_iter().rev() {
+        outxml.replace_range(s..e, &rep);
+    }
+    (outxml, replaced, unresolved)
+}
+
+/// 给行间公式编号：把 \tag{编号} 写进公式（渲染在右侧，带圆括号），--force 时重排已有编号；
+/// --style chapter/section 按文档里 1/2 级标题（pStyle heading1/标题1 等）的数字自动分章分节；
+/// --update-refs 同时刷新正文 {ref:name}/{eqref:name} 引用。
+fn cmd_number(a: &Args) -> Result<Value, String> {
+    let docx_in = a.need("docx")?;
+    let (in_place, out) = require_out_or_inplace(a)?;
+    let dry_run = a.has("dry-run");
+    let style = a.get("style").unwrap_or("continuous").to_string();
+    if !matches!(style.as_str(), "continuous" | "chapter" | "section") {
+        return Err(format!("--style 只支持 continuous / chapter / section，收到：{style}"));
+    }
+    let sep = a.get("sep").unwrap_or(".").to_string();
+    let start: i64 = match a.get("start") {
+        Some(v) => v.parse().map_err(|_| format!("--start 需要整数，收到：{v}"))?,
+        None => 1,
+    };
+    let force = a.has("force");
+    let update_refs = a.has("update-refs");
+    let input = Path::new(docx_in);
+    let mut ctx = Ctx::load(input)?;
+    let hits = scan_formulas(&ctx.doc_xml);
+    let headings = scan_headings(&ctx.doc_xml);
+    let mut plan: Vec<Option<(String, Rendered)>> = (0..hits.len()).map(|_| None).collect();
+    let mut refmap: BTreeMap<String, String> = BTreeMap::new();
+    let mut numbers: Vec<Value> = Vec::new();
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut numbered = 0usize;
+    let mut kept = 0usize;
+    let mut seq: i64 = start - 1;
+    let mut group_k: i64 = 0;
+    let mut cur_chap: Option<i64> = None;
+    let mut cur_sec: Option<i64> = None;
+    for (i, h) in hits.iter().enumerate() {
+        if !h.display {
+            continue;
+        }
+        let para_start = enclosing_paragraph(&ctx.doc_xml, h.draw_start).map(|(s, _)| s).unwrap_or(0);
+        for (ps, level, num) in &headings {
+            if *ps < para_start {
+                if *level == 1 {
+                    cur_chap = Some(num.unwrap_or(0));
+                    cur_sec = None;
+                    group_k = 0;
+                } else if *level == 2 {
+                    cur_sec = Some(num.unwrap_or(0));
+                    group_k = 0;
+                }
+            }
+        }
+        seq += 1;
+        group_k += 1;
+        let auto_num = match style.as_str() {
+            "chapter" => match cur_chap {
+                Some(c) if c > 0 => format!("{c}{sep}{group_k}"),
+                _ => format!("{group_k}"),
+            },
+            "section" => match (cur_chap, cur_sec) {
+                (Some(c), Some(s)) if c > 0 && s > 0 => format!("{c}{sep}{s}{sep}{group_k}"),
+                (Some(c), _) if c > 0 => format!("{c}{sep}{group_k}"),
+                _ => format!("{group_k}"),
+            },
+            _ => format!("{seq}"),
+        };
+        let (base, old_tag) = split_top_tag(&h.latex);
+        let (num_ref, need_render) = match &old_tag {
+            Some(t) if !force => (norm_ref_num(t), false),
+            _ => (auto_num.clone(), true),
+        };
+        for lbl in find_labels(&base) {
+            refmap.insert(lbl, num_ref.clone());
+        }
+        if need_render {
+            let new_latex = format!("{}\\tag{{{}}}", base.trim_end(), auto_num);
+            match render_formula(&new_latex, h.size.clamp(5, 96) as f32, h.display) {
+                Ok(r) => {
+                    plan[i] = Some((new_latex, r));
+                    numbered += 1;
+                }
+                Err(e) => skipped.push(json!({"index": i, "latex": h.latex, "error": e})),
+            }
+        } else {
+            kept += 1;
+        }
+        numbers.push(json!({"index": i, "number": auto_num, "displayNumber": num_ref}));
+    }
+    if !dry_run {
+        for i in (0..hits.len()).rev() {
+            let Some((new_latex, r)) = plan[i].take() else { continue };
+            let h = &hits[i];
+            let (rid, _m) = ctx.alloc_image(&r.png);
+            let id = ctx.next_docpr();
+            let alt = encode_alt(&new_latex, h.size.clamp(5, 96), h.display);
+            let new_run = build_run_xml(&rid, id, &r, &alt);
+            let old_rid = h.rid.clone().unwrap_or_default();
+            ctx.doc_xml.replace_range(h.run_start..h.run_end, &new_run);
+            ctx.release_rid_if_unused(&old_rid);
+        }
+    }
+    let mut refs_updated = 0usize;
+    let mut unresolved: Vec<String> = Vec::new();
+    if update_refs {
+        let (xml2, n, unr) = update_ref_tokens(&ctx.doc_xml, &refmap);
+        ctx.doc_xml = xml2;
+        refs_updated = n;
+        unresolved = unr;
+    }
+    let written = if dry_run {
+        None
+    } else {
+        Some(ctx.save(input, out.map(Path::new), in_place)?.display().to_string())
+    };
+    Ok(json!({
+        "ok": true,
+        "action": "number",
+        "docx": written,
+        "dryRun": dry_run,
+        "style": style,
+        "sep": sep,
+        "start": start,
+        "force": force,
+        "number": numbered,
+        "kept": kept,
+        "skippedCount": skipped.len(),
+        "skipped": skipped,
+        "refsUpdated": refs_updated,
+        "unresolved": unresolved,
+        "numbers": numbers,
+    }))
+}
+
+/// 仅刷新引用：按文档里公式现有的 \tag{编号} 与 \label{name} 更新正文 {ref:name}/{eqref:name}
+fn cmd_refs(a: &Args) -> Result<Value, String> {
+    let docx_in = a.need("docx")?;
+    let (in_place, out) = require_out_or_inplace(a)?;
+    let dry_run = a.has("dry-run");
+    let input = Path::new(docx_in);
+    let mut ctx = Ctx::load(input)?;
+    let hits = scan_formulas(&ctx.doc_xml);
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    let mut labels_without_number = 0usize;
+    for h in &hits {
+        let (base, tag) = split_top_tag(&h.latex);
+        let labels = find_labels(&base);
+        if labels.is_empty() {
+            continue;
+        }
+        match tag {
+            Some(t) => {
+                let num = norm_ref_num(&t);
+                for lbl in labels {
+                    map.insert(lbl, num.clone());
+                }
+            }
+            None => labels_without_number += 1,
+        }
+    }
+    let (xml2, n, unresolved) = update_ref_tokens(&ctx.doc_xml, &map);
+    ctx.doc_xml = xml2;
+    let written = if dry_run {
+        None
+    } else {
+        Some(ctx.save(input, out.map(Path::new), in_place)?.display().to_string())
+    };
+    Ok(json!({
+        "ok": true,
+        "action": "refs",
+        "docx": written,
+        "dryRun": dry_run,
+        "labels": map.len(),
+        "updated": n,
+        "unresolved": unresolved,
+        "labelsWithoutNumber": labels_without_number,
+    }))
+}
+
 // ---------------- 文档公式基线自检（doctor --docx / list 共用，纯 XML 不渲染） ----------------
 
 #[derive(Default)]
@@ -3078,5 +3496,56 @@ mod tests {
     #[test]
     fn xml_escape_text_escapes_markup() {
         assert_eq!(xml_escape_text("a<b & c>d"), "a&lt;b &amp; c&gt;d");
+    }
+
+    #[test]
+    fn split_top_tag_and_labels() {
+        // 顶层 \tag 被摘出；\label 留在正文里
+        let (base, tag) = split_top_tag("E=mc^2 \\label{energy} \\tag{1.2}");
+        assert_eq!(base, "E=mc^2 \\label{energy}");
+        assert_eq!(tag.as_deref(), Some("1.2"));
+        // \tag* 星号形式
+        let (b2, t2) = split_top_tag("x^2 \\tag*{A}");
+        assert_eq!(b2, "x^2");
+        assert_eq!(t2.as_deref(), Some("A"));
+        // 花括号/环境内部的 \tag 不算顶层，不摘
+        let (b3, t3) = split_top_tag("\\frac{\\tag{x}}{b}");
+        assert!(t3.is_none(), "内部 tag 不应被摘: {t3:?}");
+        assert_eq!(b3, "\\frac{\\tag{x}}{b}");
+        // 没有 tag
+        let (b4, t4) = split_top_tag("a+b");
+        assert_eq!(b4, "a+b");
+        assert!(t4.is_none());
+        // labels
+        assert_eq!(find_labels("x \\label{a} + y \\label{b}"), vec!["a", "b"]);
+        assert!(find_labels("x+y").is_empty());
+        // 引用编号规范化
+        assert_eq!(norm_ref_num("(2.3)"), "2.3");
+        assert_eq!(norm_ref_num("2.3"), "2.3");
+    }
+
+    #[test]
+    fn ref_tokens_update_and_unresolved() {
+        let mut map = BTreeMap::new();
+        map.insert("energy".to_string(), "1.2".to_string());
+        let xml = r#"<w:p><w:r><w:t xml:space="preserve">见式 {eqref:energy} 与 {ref:energy}，以及 {eqref:missing}。</w:t></w:r></w:p>"#;
+        let (out, n, unresolved) = update_ref_tokens(xml, &map);
+        assert_eq!(n, 2);
+        assert_eq!(unresolved, vec!["missing".to_string()]);
+        assert!(out.contains("见式 (1.2) 与 1.2，以及 {eqref:missing}。"), "{out}");
+    }
+
+    #[test]
+    fn scan_headings_reads_style_and_number() {
+        let xml = r#"<w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>第3章 方法</w:t></w:r></w:p><w:p><w:r><w:t>正文</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="2"/></w:pPr><w:r><w:t>2.1 小节</w:t></w:r></w:p></w:body>"#;
+        let hs = scan_headings(xml);
+        assert_eq!(hs.len(), 2, "{hs:?}");
+        assert_eq!(hs[0].1, 1);
+        assert_eq!(hs[0].2, Some(3));
+        assert_eq!(hs[1].1, 2);
+        assert_eq!(hs[1].2, Some(2)); // 取第一个整数 2
+        // 普通段落不算标题
+        let plain = r#"<w:p><w:r><w:t>第1章 不是标题</w:t></w:r></w:p>"#;
+        assert!(scan_headings(plain).is_empty());
     }
 }

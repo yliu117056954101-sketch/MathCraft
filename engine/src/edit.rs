@@ -301,6 +301,7 @@ fn resolve<'a>(node: &'a Node, path: &[SlotKind]) -> Option<&'a Node> {
         (Node::Stack { base, .. }, SlotKind::DecorBase) => base,
         (Node::Stack { above, .. }, SlotKind::StackAbove) => above.as_deref()?,
         (Node::Stack { below, .. }, SlotKind::StackBelow) => below.as_deref()?,
+        (Node::Tagged { body, .. }, SlotKind::DecorBase) => body,
         _ => return None,
     };
     resolve(child, rest)
@@ -339,6 +340,7 @@ fn resolve_mut<'a>(node: &'a mut Node, path: &[SlotKind]) -> Option<&'a mut Node
         (Node::Stack { base, .. }, SlotKind::DecorBase) => base,
         (Node::Stack { above, .. }, SlotKind::StackAbove) => above.as_deref_mut()?,
         (Node::Stack { below, .. }, SlotKind::StackBelow) => below.as_deref_mut()?,
+        (Node::Tagged { body, .. }, SlotKind::DecorBase) => body,
         _ => return None,
     };
     resolve_mut(child, rest)
@@ -804,6 +806,10 @@ pub fn to_latex(node: &Node) -> String {
                 .join(" \\\\ ");
             format!("\\begin{{multline}} {body} \\end{{multline}}")
         }
+        Node::Label { name } => format!("\\label{{{name}}}"),
+        Node::Tagged { body, tag, star } => {
+            format!("{}\\tag{}{{{}}}", to_latex(body), if *star { "*" } else { "" }, tag)
+        }
         Node::Space(em) => {
             let e = *em;
             if (e - 3.0 / 18.0).abs() < 0.01 {
@@ -1038,7 +1044,7 @@ impl Site {
 }
 
 fn is_leaf(n: &Node) -> bool {
-    matches!(n, Node::Sym(_) | Node::Upright(_) | Node::Text(_) | Node::Space(_) | Node::BigDelim { .. })
+    matches!(n, Node::Sym(_) | Node::Upright(_) | Node::Text(_) | Node::Space(_) | Node::BigDelim { .. } | Node::Label { .. })
 }
 
 /// 递归枚举公式里所有光标站点（排版坐标：x 右、y 上，单位 em）
@@ -1094,7 +1100,7 @@ fn enum_sites(
                 }
             }
         }
-        Node::Sym(_) | Node::Upright(_) | Node::Text(_) | Node::Space(_) | Node::BigDelim { .. } => {
+        Node::Sym(_) | Node::Upright(_) | Node::Text(_) | Node::Space(_) | Node::BigDelim { .. } | Node::Label { .. } => {
             let top = oy + asc.max(0.75 * size);
             let bottom = oy - desc.max(0.22 * size);
             out.push(Site { cur: Cursor { path: path.clone(), offset: 0 }, x: ox, baseline: oy, top, bottom, size });
@@ -1212,7 +1218,7 @@ fn enum_sites(
             }
         }
         // 字体变体 / 边框 / 占位 / 颜色：内容槽沿用 DecorBase（字号与风格不变）
-        Node::Fancy { .. } | Node::Boxed { .. } | Node::Phantom { .. } | Node::Color { .. } => {
+        Node::Fancy { .. } | Node::Boxed { .. } | Node::Phantom { .. } | Node::Color { .. } | Node::Tagged { .. } => {
             for s in slots {
                 if s.kind != SlotKind::DecorBase {
                     continue;
@@ -1596,6 +1602,7 @@ fn child_of<'a>(node: &'a Node, kind: SlotKind) -> Option<&'a Node> {
         (Node::Stack { base, .. }, SlotKind::DecorBase) => Some(base),
         (Node::Stack { above, .. }, SlotKind::StackAbove) => above.as_deref(),
         (Node::Stack { below, .. }, SlotKind::StackBelow) => below.as_deref(),
+        (Node::Tagged { body, .. }, SlotKind::DecorBase) => Some(body),
         _ => None,
     }
 }

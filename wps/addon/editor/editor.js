@@ -324,7 +324,7 @@
       "frac dfrac tfrac binom dbinom tbinom overrightarrow overleftarrow overleftrightarrow xrightarrow xleftarrow sqrt left right begin end text mathrm operatorname textrm , : > ; ! quad qquad limits nolimits displaystyle textstyle overline underline overbrace underbrace " +
       "lfloor rfloor lceil rceil lbrace rbrace langle rangle vert Vert " +
       // 字体变体 / 堆叠标注 / 边框 / 占位 / 手动定界符 / 颜色 / 多行
-      "mathbf mathit mathbb mathcal mathfrak mathsf mathtt boldsymbol bm overset underset stackrel boxed phantom hphantom vphantom big bigl bigr bigm Big Bigl Bigr Bigm bigg biggl biggr biggm Bigg Biggl Biggr Biggm textcolor color substack notag nonumber tag " +
+      "mathbf mathit mathbb mathcal mathfrak mathsf mathtt boldsymbol bm overset underset stackrel boxed phantom hphantom vphantom big bigl bigr bigm Big Bigl Bigr Bigm bigg biggl biggr biggm Bigg Biggl Biggr Biggm textcolor color substack notag nonumber tag label " +
       // 重音
       "hat bar vec tilde dot ddot check breve acute grave widehat widetilde " +
       // 正体函数名

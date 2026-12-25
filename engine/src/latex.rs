@@ -515,6 +515,10 @@ impl Parser {
                 }
             }
             "notag" | "nonumber" => None,
+            "label" => {
+                let name = self.parse_raw_arg();
+                Some(Node::Label { name })
+            }
             "tag" => {
                 // 编号由行间编号功能处理；这里吞掉参数避免把 \tag 文字画进公式
                 if matches!(self.peek(), Some(Tok::Char('*'))) {
@@ -741,8 +745,94 @@ fn parse_color(name: &str) -> [u8; 3] {
 }
 
 /// 把 LaTeX 解析为 AST；遇到无法识别的命令不报错，而是原样作为正体文本保留。
+/// 顶层出现 \tag{...} / \tag*{...} 时摘出并包裹整条公式为 Node::Tagged（编号渲染在右侧）。
 pub fn parse_latex(src: &str) -> Node {
-    let mut p = Parser::new(src);
+    let toks = tokenize(src);
+    let (toks2, tag) = take_top_level_tag(toks);
+    let mut p = Parser { toks: toks2, pos: 0 };
     let items = p.parse_seq(false);
-    Node::Row(items)
+    let body = Node::Row(items);
+    match tag {
+        Some((t, star)) => Node::Tagged { body: Box::new(body), tag: t, star },
+        None => body,
+    }
+}
+
+/// 从 token 流中摘出顶层 \tag / \tag*{文本}（跳过花括号与 \begin..\end 环境内部）
+fn take_top_level_tag(toks: Vec<Tok>) -> (Vec<Tok>, Option<(String, bool)>) {
+    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
+    let mut tag: Option<(String, bool)> = None;
+    let mut i = 0usize;
+    let mut brace = 0i32;
+    let mut env = 0i32;
+    while i < toks.len() {
+        match &toks[i] {
+            Tok::LBrace => {
+                brace += 1;
+                out.push(toks[i].clone());
+                i += 1;
+            }
+            Tok::RBrace => {
+                brace -= 1;
+                out.push(toks[i].clone());
+                i += 1;
+            }
+            Tok::Cmd(c) if brace == 0 && env == 0 && c == "begin" => {
+                env += 1;
+                out.push(toks[i].clone());
+                i += 1;
+            }
+            Tok::Cmd(c) if brace == 0 && env == 0 && c == "end" => {
+                env -= 1;
+                out.push(toks[i].clone());
+                i += 1;
+            }
+            Tok::Cmd(c) if brace == 0 && env == 0 && c == "tag" => {
+                let mut j = i + 1;
+                let mut star = false;
+                if matches!(toks.get(j), Some(Tok::Char('*'))) {
+                    star = true;
+                    j += 1;
+                }
+                let mut txt = String::new();
+                if matches!(toks.get(j), Some(Tok::LBrace)) {
+                    j += 1;
+                    let mut depth = 1i32;
+                    while j < toks.len() {
+                        match &toks[j] {
+                            Tok::LBrace => {
+                                depth += 1;
+                                txt.push('{');
+                            }
+                            Tok::RBrace => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    j += 1;
+                                    break;
+                                }
+                                txt.push('}');
+                            }
+                            Tok::Char(ch) => txt.push(*ch),
+                            Tok::Cmd(cc) => {
+                                txt.push('\\');
+                                txt.push_str(cc);
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                }
+                let t = txt.trim().to_string();
+                if !t.is_empty() {
+                    tag = Some((t, star));
+                }
+                i = j;
+            }
+            t => {
+                out.push(t.clone());
+                i += 1;
+            }
+        }
+    }
+    (out, tag)
 }
