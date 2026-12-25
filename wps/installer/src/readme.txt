@@ -1,5 +1,13 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.2.1 · Windows 64 位 · 离线安装包
+版本 1.3.0 · Windows 64 位 · 离线安装包
+
+1.3.0 更新要点
+  · 新增无窗口命令行 mathcraft-cli（装在 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe）：
+    不启动 WPS/任务窗格，直接改 .docx 插入或替换公式，给 agent/脚本调用
+  · 写入的公式带 alt(formula:v1:…) 与行内基线 w:position，之后在 WPS MathCraft 窗格里
+    单击公式仍可继续编辑
+  · 支持无序/有序：list / insert（行内、行间居中另起段、按文字锚点、按段落序号）/ replace
+    （按公式序号或旧 LaTeX 匹配）/ render（仅导出 PNG）
 
 1.2.1 更新要点
   · 行内公式与正文基线对齐：写回时按公式基线以下高度（belowBaselinePt）给图片所在字符设置
@@ -8,7 +16,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.2.1.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.3.0.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -32,7 +40,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.2.1.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.3.0.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -40,6 +48,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
   · 写入发布配置：%APPDATA%\kingsoft\wps\jsaddons\publish.xml（追加 MathCraftWps，不动其它加载项，原文件备份为 publish.xml.bak-mathcraft）
   · 注册当前用户开机自启（HKCU\...\Run 的 MathCraftService）
   · 立刻启动本地服务 http://127.0.0.1:8799（只监听本机，不上传网络）
+  · 另外装好无窗口命令行 mathcraft-cli.exe（agent/脚本用，见第六节）
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 二、首次载入 WPS
@@ -76,12 +85,38 @@ MathCraft 公式编辑器 · WPS 文字加载项
 四、卸载
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 · 运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd（或
-  「MathCraft-Setup-1.2.1.exe --uninstall」）。
+  「MathCraft-Setup-1.3.0.exe --uninstall」）。
 · 卸载会：停止本地服务、删除开机自启项、从 publish.xml 移除 MathCraftWps、
   删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-五、常见问题
+五、无窗口命令行 mathcraft-cli（给 agent / 自动化用）
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+位置：%LOCALAPPDATA%\MathCraft\mathcraft-cli.exe（不用启动 WPS，也不开任务窗格）
+它直接读写 .docx 文件：渲染公式 → 写 word/media/ → 改 document.xml 与关系文件；
+写入 alt=`formula:v1:…` 和行内基线 w:position，之后在 WPS 里单击公式仍可用 MathCraft 窗格编辑。
+
+· 查看文档里的公式：
+    mathcraft-cli list --docx 文件.docx
+    → JSON：{count, formulas:[{index, latex, fontSize, display, positionHalfPt, paragraphIndex}]}
+· 插入行内公式（默认放到最后一段末尾）：
+    mathcraft-cli insert --docx 输入.docx --out 输出.docx --latex "\frac{a}{b}"
+· 在指定文字后面插入行内公式：
+    mathcraft-cli insert --docx in.docx --out out.docx --latex "E=mc^2" --after "设函数"
+· 插入行间公式（自动新建居中段落，放在指定段落之后 / 文末）：
+    mathcraft-cli insert --docx in.docx --out out.docx --latex "\int_0^1 x^2\,dx=\frac{1}{3}" --display
+    mathcraft-cli insert --docx in.docx --out out.docx --latex "..." --display --para 2
+· 替换已有公式（按 list 里序号，或按旧 LaTeX 精确匹配）：
+    mathcraft-cli replace --docx in.docx --out out.docx --index 1 --latex "\sqrt{ab}-2-1"
+    mathcraft-cli replace --docx in.docx --out out.docx --match "\sqrt{ab}-2-1" --latex "\sqrt{ab}-2+1"
+    可加 --size 12 / --display / --inline 覆盖字号或行内/行间
+· 原地修改把 --out 输出.docx 换成 --in-place；只导出 PNG：
+    mathcraft-cli render --latex "x^2+y^2" --out f.png [--size 12] [--display]
+· 成功输出一行 JSON；失败 stderr 报错并非 0 退出；--help 有完整说明。
+· 注意：只能改磁盘上的 .docx；若 WPS 正打开该文件，请先关闭或另存副本，改完再打开。
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+六、常见问题
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 · 任务窗格空白 / 按钮没反应：先彻底退出所有 WPS 进程（wps、wpscloudsvr、
   promecefpluginhost 等）再重开；确认浏览器访问
@@ -90,6 +125,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
   可直接运行 %LOCALAPPDATA%\MathCraft\mathcraft-service.exe 后重试。
 · 「MathCraft」标签比别的标签略高：在功能区空白处右键 → 勾选「显示功能区分组名」即可对齐
   （安装器已自动开启；取消勾选后会出现高度差，这是 WPS 对加载项自定义选项卡的行为）。
+· 想让 agent/脚本不弹窗往 docx 写公式：用上面的 mathcraft-cli（不需要打开 WPS）。
 · 升级/重装：退出 WPS 后重新运行新版安装包即可覆盖安装。
 · 兼容性：实测于 WPS 文字个人版 12.1.0.30321（Win10 x64）；使用系统自带
   字体/图形库，全部离线运行。

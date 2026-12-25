@@ -1,0 +1,1058 @@
+//! mathcraft-cli —— MathCraft 无窗口公式写入器（直接改 .docx，不依赖 WPS 进程/任务窗格）
+//!
+//! 子命令：
+//!   list    --docx FILE
+//!   insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display]
+//!           [--at end | --after "文字" | --para N]
+//!   replace --docx IN (--out OUT | --in-place) --latex NEW (--index N | --match "旧LaTeX")
+//!           [--size 12] [--display | --inline]
+//!   render  --latex TEX --out FILE.png [--size 12] [--display]
+//!
+//! 写入的公式带 alt=`formula:v1:<base64 JSON>`（latex/fontSize/display）与行内基线 `w:position`，
+//! 与 MathCraft 编辑器完全互通（稍后在 WPS 里单击公式仍可载入编辑）。
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
+use eqx::font::Font;
+use serde_json::{json, Value};
+
+const VERSION: &str = "1.3.0";
+const PX_PER_EM: f32 = 288.0;
+const EMU_PER_PT: f64 = 12700.0;
+const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::process::exit(run(&args));
+}
+
+fn run(args: &[String]) -> i32 {
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
+        print_help();
+        return if args.is_empty() { 2 } else { 0 };
+    }
+    if matches!(args[0].as_str(), "-V" | "--version") {
+        println!("mathcraft-cli {}", VERSION);
+        return 0;
+    }
+    let cmd = args[0].as_str();
+    let rest = &args[1..];
+    let a = match Args::parse(rest) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("参数错误：{}", e);
+            return 2;
+        }
+    };
+    let r = match cmd {
+        "render" => cmd_render(&a),
+        "insert" => cmd_insert(&a),
+        "replace" => cmd_replace(&a),
+        "list" | "formulas" => cmd_list(&a),
+        _ => Err(format!("未知命令：{}（可用：list / insert / replace / render）", cmd)),
+    };
+    match r {
+        Ok(v) => {
+            println!("{}", v);
+            0
+        }
+        Err(e) => {
+            eprintln!("错误：{}", e);
+            1
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        r#"mathcraft-cli {VERSION} —— MathCraft 无窗口公式写入器（直接改 .docx，不启动 WPS）
+
+用法：
+  mathcraft-cli list    --docx FILE
+  mathcraft-cli insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display]
+                        [--at end | --after "文字" | --para N]
+  mathcraft-cli replace --docx IN (--out OUT | --in-place) --latex NEW
+                        (--index N | --match "旧LaTeX") [--size 12] [--display | --inline]
+  mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display]
+
+说明：
+  · 默认行内公式，插到目标位置；--display 会新建一个居中段落放行间公式。
+  · 定位（insert）：--at end 追加到最后一段末尾（默认）；--para N 插到第 N 个正文段落末尾（0 起）；
+    --after "文字" 在第一个包含该文字的文本后面插入（行内：紧随其后；行间：在该段之后新起一段）。
+  · replace：--index N 按 list 的序号替换；--match 按旧公式 LaTeX 精确匹配第一个。
+    新公式默认沿用旧公式的字号/行内行间，可用 --size / --display / --inline 覆盖。
+  · 写入 PNG 内嵌在 word/media/，alt 写 formula:v1:<base64 JSON>，行内公式按基线写 w:position，
+    之后在 WPS 里单击公式仍可用 MathCraft 任务窗格编辑。
+  · 成功输出一行 JSON；失败 stderr 报错并非 0 退出。"#
+    );
+}
+
+// ---------------- 参数解析 ----------------
+
+struct Args {
+    vals: BTreeMap<String, String>,
+    switches: Vec<String>,
+}
+
+impl Args {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        let mut vals = BTreeMap::new();
+        let mut switches = Vec::new();
+        let mut i = 0;
+        while i < args.len() {
+            let a = &args[i];
+            if let Some(k) = a.strip_prefix("--") {
+                if let Some((k, v)) = k.split_once('=') {
+                    vals.insert(k.to_string(), v.to_string());
+                } else if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                    vals.insert(k.to_string(), args[i + 1].clone());
+                    i += 1;
+                } else {
+                    switches.push(k.to_string());
+                }
+            } else {
+                return Err(format!("多余的参数：{}", a));
+            }
+            i += 1;
+        }
+        Ok(Args { vals, switches })
+    }
+    fn get(&self, k: &str) -> Option<&str> {
+        self.vals.get(k).map(|s| s.as_str())
+    }
+    fn has(&self, k: &str) -> bool {
+        self.switches.iter().any(|s| s == k) || self.vals.contains_key(k)
+    }
+    fn need(&self, k: &str) -> Result<&str, String> {
+        self.get(k).ok_or_else(|| format!("缺少参数 --{}", k))
+    }
+    fn opt_usize(&self, k: &str) -> Result<Option<usize>, String> {
+        match self.get(k) {
+            None => Ok(None),
+            Some(v) => v
+                .parse::<usize>()
+                .map(Some)
+                .map_err(|_| format!("--{} 需要非负整数，收到：{}", k, v)),
+        }
+    }
+    fn size(&self) -> Result<f32, String> {
+        let s = match self.get("size") {
+            Some(v) => v
+                .parse::<f32>()
+                .map_err(|_| format!("--size 需要数字（磅），收到：{}", v))?,
+            None => 12.0,
+        };
+        if !s.is_finite() || !(5.0..=96.0).contains(&s) {
+            return Err(format!("--size 需在 5~96 磅之间，收到：{}", s));
+        }
+        Ok(s.round())
+    }
+}
+
+// ---------------- 渲染 ----------------
+
+struct Rendered {
+    png: Vec<u8>,
+    width_px: u32,
+    height_px: u32,
+    width_pt: f32,
+    height_pt: f32,
+    below_pt: f32,
+    pos_half_pt: i64,
+}
+
+fn render_formula(latex: &str, size: f32, display: bool) -> Result<Rendered, String> {
+    if latex.trim().is_empty() {
+        return Err("LaTeX 不能为空".into());
+    }
+    let node = eqx::latex::parse_latex(latex);
+    let font = Font::shared_math();
+    let img = eqx::render::render_node_png(&node, font, PX_PER_EM, display, 12.0)
+        .map_err(|e| format!("渲染失败：{}", e))?;
+    if img.png.len() < 33 {
+        return Err("渲染结果为空".into());
+    }
+    let width_pt = img.width as f32 * size / PX_PER_EM;
+    let height_pt = img.height as f32 * size / PX_PER_EM;
+    let below_pt = img.below_baseline_px * size / PX_PER_EM;
+    // 行内公式：图片底边默认坐在正文基线上，要按“底边到公式基线的距离”下移。
+    // WPS/Word 的字符位置 w:position 以半磅存储；这里用整数磅（四舍五入），与编辑器一致。
+    let mut pos_half_pt = 0i64;
+    if !display && below_pt >= 0.5 {
+        pos_half_pt = -2 * (below_pt.round() as i64);
+    }
+    let dpi = PX_PER_EM * 72.0 / size.max(1.0);
+    let png = png_with_dpi(&img.png, dpi);
+    Ok(Rendered {
+        png,
+        width_px: img.width,
+        height_px: img.height,
+        width_pt,
+        height_pt,
+        below_pt,
+        pos_half_pt,
+    })
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c: u32 = 0xffff_ffff;
+    for &b in data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+/// 给 PNG 在 IHDR 之后插入 pHYs 块（像素/米），让 WPS 按目标磅值自然尺寸显示。
+fn png_with_dpi(png: &[u8], dpi: f32) -> Vec<u8> {
+    if dpi <= 0.0 || png.len() < 33 {
+        return png.to_vec();
+    }
+    let ihdr_len = u32::from_be_bytes([png[8], png[9], png[10], png[11]]) as usize;
+    let insert_at = 8 + 12 + ihdr_len;
+    if insert_at > png.len() {
+        return png.to_vec();
+    }
+    let ppm = ((dpi / 0.0254).round() as i64).max(1) as u32;
+    let mut chunk = [0u8; 21];
+    chunk[0..4].copy_from_slice(&9u32.to_be_bytes());
+    chunk[4..8].copy_from_slice(b"pHYs");
+    chunk[8..12].copy_from_slice(&ppm.to_be_bytes());
+    chunk[12..16].copy_from_slice(&ppm.to_be_bytes());
+    chunk[16] = 1;
+    let c = crc32(&chunk[4..17]);
+    chunk[17..21].copy_from_slice(&c.to_be_bytes());
+    let mut out = Vec::with_capacity(png.len() + 21);
+    out.extend_from_slice(&png[..insert_at]);
+    out.extend_from_slice(&chunk);
+    out.extend_from_slice(&png[insert_at..]);
+    out
+}
+
+// ---------------- alt 编解码 ----------------
+
+fn encode_alt(latex: &str, size: i64, display: bool) -> String {
+    let latex_json = serde_json::to_string(latex).unwrap_or_else(|_| "\"\"".into());
+    let j = format!(
+        "{{\"latex\":{},\"fontSize\":{},\"display\":{}}}",
+        latex_json, size, display
+    );
+    format!("formula:v1:{}", B64.encode(j.as_bytes()))
+}
+
+fn decode_alt(alt: &str) -> Option<(String, i64, bool)> {
+    let b64 = alt.strip_prefix("formula:v1:")?;
+    let bytes = B64.decode(b64.trim()).ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    let latex = v.get("latex")?.as_str()?.to_string();
+    let size = v.get("fontSize").and_then(|x| x.as_f64()).unwrap_or(12.0).round() as i64;
+    let display = v.get("display").and_then(|x| x.as_bool()).unwrap_or(false);
+    Some((latex, size, display))
+}
+
+// ---------------- XML 小工具 ----------------
+
+fn xml_unescape(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(semi) = s[i..].find(';').map(|x| i + x) {
+                let ent = &s[i + 1..semi];
+                let rep: Option<String> = match ent {
+                    "amp" => Some("&".into()),
+                    "lt" => Some("<".into()),
+                    "gt" => Some(">".into()),
+                    "quot" => Some("\"".into()),
+                    "apos" => Some("'".into()),
+                    _ if ent.starts_with("#x") || ent.starts_with("#X") => {
+                        u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32).map(|c| c.to_string())
+                    }
+                    _ if ent.starts_with('#') => {
+                        ent[1..].parse::<u32>().ok().and_then(char::from_u32).map(|c| c.to_string())
+                    }
+                    _ => None,
+                };
+                if let Some(r) = rep {
+                    out.push_str(&r);
+                    i = semi + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 从一段开始标签（形如 `<wp:docPr id="1" descr="..."/>`）里取属性值（已反转义）
+fn attr_of_tag(tag: &str, name: &str) -> Option<String> {
+    let pat_dq = format!(" {}=\"", name);
+    let pat_sq = format!(" {}='", name);
+    let (pos, quote) = if let Some(p) = tag.find(&pat_dq) {
+        (p + pat_dq.len(), '"')
+    } else if let Some(p) = tag.find(&pat_sq) {
+        (p + pat_sq.len(), '\'')
+    } else if tag.starts_with(&format!("{}=", name)) {
+        // 极端：属性在标签名之前不可能；忽略
+        return None;
+    } else {
+        return None;
+    };
+    let rest = &tag[pos..];
+    let end = rest.find(quote)?;
+    Some(xml_unescape(&rest[..end]))
+}
+
+fn tag_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    let mut quote: u8 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_from(hay: &str, from: usize, pat: &str) -> Option<usize> {
+    if from >= hay.len() {
+        return None;
+    }
+    hay[from..].find(pat).map(|x| x + from)
+}
+
+fn tag_name(tag: &str) -> &str {
+    // tag 形如 "</w:p ..." 或 "<w:p ..."
+    let t = tag.trim_start_matches('<').trim_start_matches('/');
+    let end = t
+        .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+        .unwrap_or(t.len());
+    &t[..end]
+}
+
+/// 正文段落（不含表格内的段落、文本框内的嵌套段落）；返回 (start, end_exclusive)
+fn scan_paragraphs(xml: &str) -> Vec<(usize, usize)> {
+    let bytes = xml.as_bytes();
+    let mut out = Vec::new();
+    let mut p_depth = 0usize;
+    let mut tbl_depth = 0usize;
+    let mut cur: Option<usize> = None;
+    let mut i = 0usize;
+    while let Some(lt) = find_from(xml, i, "<") {
+        let te = match tag_end(bytes, lt + 1) {
+            Some(e) => e,
+            None => break,
+        };
+        let tag = &xml[lt..=te];
+        let closing = tag.starts_with("</");
+        let name = tag_name(tag);
+        let self_close = tag.ends_with("/>");
+        i = te + 1;
+        if name == "w:p" {
+            if closing {
+                if p_depth > 0 {
+                    p_depth -= 1;
+                }
+                if p_depth == 0 && tbl_depth == 0 {
+                    if let Some(s) = cur.take() {
+                        out.push((s, te + 1));
+                    }
+                }
+            } else if self_close {
+                if p_depth == 0 && tbl_depth == 0 {
+                    out.push((lt, te + 1));
+                }
+            } else {
+                if p_depth == 0 && tbl_depth == 0 {
+                    cur = Some(lt);
+                }
+                p_depth += 1;
+            }
+        } else if name == "w:tbl" {
+            if closing {
+                if tbl_depth > 0 {
+                    tbl_depth -= 1;
+                }
+            } else if !self_close && p_depth == 0 {
+                tbl_depth += 1;
+            }
+        }
+    }
+    out
+}
+
+/// 在正文里找第一个包含 `pattern` 的 `<w:t>`；返回 (所属段落起, 所属段落止, 该文本所在 run 的结束位置)
+fn find_text_run(xml: &str, pattern: &str) -> Option<(usize, usize, usize)> {
+    let paras = scan_paragraphs(xml);
+    let bytes = xml.as_bytes();
+    let mut i = 0usize;
+    while let Some(s) = find_from(xml, i, "<w:t") {
+        let after = s + 4;
+        let ok = matches!(bytes.get(after), Some(b' ') | Some(b'>'));
+        if !ok {
+            i = after;
+            continue;
+        }
+        let te = tag_end(bytes, after)?;
+        if xml[s..=te].ends_with("/>") {
+            i = te + 1;
+            continue;
+        }
+        let cstart = te + 1;
+        let cend = find_from(xml, cstart, "</w:t>")?;
+        let text = xml_unescape(&xml[cstart..cend]);
+        if text.contains(pattern) {
+            let run_close = find_from(xml, cend + 6, "</w:r>")?;
+            let run_end = run_close + "</w:r>".len();
+            let para = paras
+                .iter()
+                .copied()
+                .find(|&(ps, pe)| ps <= s && run_end <= pe)
+                .unwrap_or((run_end, run_end));
+            return Some((para.0, para.1, run_end));
+        }
+        i = cend + 6;
+    }
+    None
+}
+
+/// 文档里出现的公式图片（带 formula:v1 alt 的 drawing）
+#[allow(dead_code)]
+struct FormulaHit {
+    draw_start: usize,
+    draw_end: usize, // exclusive
+    run_start: usize,
+    run_end: usize, // exclusive
+    latex: String,
+    size: i64,
+    display: bool,
+    pos_half_pt: Option<i64>,
+    rid: Option<String>,
+}
+
+fn scan_formulas(xml: &str) -> Vec<FormulaHit> {
+    let mut hits = Vec::new();
+    let mut i = 0usize;
+    while let Some(ds) = find_from(xml, i, "<w:drawing") {
+        let de = match find_from(xml, ds, "</w:drawing>") {
+            Some(e) => e + "</w:drawing>".len(),
+            None => break,
+        };
+        i = de;
+        let block = &xml[ds..de];
+        let alt = find_docpr_alt(block);
+        let (latex, size, display) = match alt.as_deref().and_then(decode_alt) {
+            Some(v) => v,
+            None => continue,
+        };
+        let prefix = &xml[..ds];
+        let run_start = match prefix.rfind("<w:r>").or_else(|| prefix.rfind("<w:r ")) {
+            Some(p) => p,
+            None => continue,
+        };
+        let run_end = match find_from(xml, de, "</w:r>") {
+            Some(e) => e + "</w:r>".len(),
+            None => continue,
+        };
+        let rpr = &xml[run_start..ds];
+        let pos_half_pt = find_position(rpr);
+        let rid = attr_of_tag(block, "r:embed");
+        hits.push(FormulaHit {
+            draw_start: ds,
+            draw_end: de,
+            run_start,
+            run_end,
+            latex,
+            size,
+            display,
+            pos_half_pt,
+            rid,
+        });
+    }
+    hits
+}
+
+fn find_docpr_alt(block: &str) -> Option<String> {
+    let p = find_from(block, 0, "<wp:docPr")?;
+    let te = tag_end(block.as_bytes(), p + 1)?;
+    let tag = &block[p..=te];
+    attr_of_tag(tag, "descr").or_else(|| attr_of_tag(tag, "title"))
+}
+
+fn find_position(rpr: &str) -> Option<i64> {
+    let p = find_from(rpr, 0, "<w:position")?;
+    let te = tag_end(rpr.as_bytes(), p + 1)?;
+    attr_of_tag(&rpr[p..=te], "w:val").and_then(|v| v.trim().parse::<i64>().ok())
+}
+
+// ---------------- docx（zip）读写 ----------------
+
+struct Docx {
+    entries: Vec<(String, Vec<u8>)>,
+}
+
+impl Docx {
+    fn read(path: &Path) -> Result<Self, String> {
+        let f = fs::File::open(path).map_err(|e| format!("打开 {} 失败：{}", path.display(), e))?;
+        let mut z = zip::ZipArchive::new(f).map_err(|e| format!("不是有效的 docx/zip：{}", e))?;
+        let mut entries = Vec::new();
+        for i in 0..z.len() {
+            let mut zf = z.by_index(i).map_err(|e| format!("读取 zip 条目失败：{}", e))?;
+            let name = zf.name().to_string();
+            if zf.is_dir() {
+                entries.push((name, Vec::new()));
+            } else {
+                let mut buf = Vec::new();
+                zf.read_to_end(&mut buf).map_err(|e| format!("读取 {} 失败：{}", name, e))?;
+                entries.push((name, buf));
+            }
+        }
+        Ok(Docx { entries })
+    }
+    fn get(&self, name: &str) -> Option<&[u8]> {
+        self.entries.iter().find(|(n, _)| n == name).map(|(_, d)| d.as_slice())
+    }
+    fn get_str(&self, name: &str) -> Option<String> {
+        self.get(name).map(|b| String::from_utf8_lossy(b).into_owned())
+    }
+    fn set(&mut self, name: &str, data: Vec<u8>) {
+        if let Some(e) = self.entries.iter_mut().find(|(n, _)| n == name) {
+            e.1 = data;
+        } else {
+            self.entries.push((name.to_string(), data));
+        }
+    }
+    fn remove(&mut self, name: &str) {
+        self.entries.retain(|(n, _)| n != name);
+    }
+    fn write_to(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        let f = fs::File::create(path).map_err(|e| format!("写入 {} 失败：{}", path.display(), e))?;
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in &self.entries {
+            if name.ends_with('/') {
+                zw.add_directory(name.trim_end_matches('/'), opts)
+                    .map_err(|e| format!("写目录 {} 失败：{}", name, e))?;
+            } else {
+                zw.start_file(name.as_str(), opts)
+                    .map_err(|e| format!("写条目 {} 失败：{}", name, e))?;
+                zw.write_all(data).map_err(|e| format!("写数据 {} 失败：{}", name, e))?;
+            }
+        }
+        zw.finish().map_err(|e| format!("收尾 zip 失败：{}", e))?;
+        Ok(())
+    }
+}
+
+struct Ctx {
+    docx: Docx,
+    doc_xml: String,
+    rels: String,
+    ct: String,
+    docpr_next: u64,
+    rel_next: u32,
+    media_next: u32,
+}
+
+impl Ctx {
+    fn load(path: &Path) -> Result<Self, String> {
+        let docx = Docx::read(path)?;
+        let doc_xml = docx
+            .get_str("word/document.xml")
+            .ok_or_else(|| "缺少 word/document.xml（不是 Word/WPS 文档？）".to_string())?;
+        let rels = docx
+            .get_str("word/_rels/document.xml.rels")
+            .unwrap_or_else(|| {
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>".to_string()
+            });
+        let ct = docx.get_str("[Content_Types].xml").unwrap_or_default();
+
+        // 下一个 docPr id
+        let mut docpr_next = 1u64;
+        let mut k = 0usize;
+        while let Some(p) = find_from(&doc_xml, k, "<wp:docPr") {
+            if let Some(te) = tag_end(doc_xml.as_bytes(), p + 1) {
+                if let Some(v) = attr_of_tag(&doc_xml[p..=te], "id").and_then(|v| v.trim().parse::<u64>().ok()) {
+                    docpr_next = docpr_next.max(v + 1);
+                }
+                k = te + 1;
+            } else {
+                break;
+            }
+        }
+        // 下一个 rId
+        let mut rel_next = 1u32;
+        let mut k = 0usize;
+        while let Some(p) = find_from(&rels, k, "<Relationship") {
+            if let Some(te) = tag_end(rels.as_bytes(), p + 1) {
+                if let Some(id) = attr_of_tag(&rels[p..=te], "Id") {
+                    if let Some(n) = id.strip_prefix("rId").and_then(|x| x.parse::<u32>().ok()) {
+                        rel_next = rel_next.max(n + 1);
+                    }
+                }
+                k = te + 1;
+            } else {
+                break;
+            }
+        }
+        // 下一个 media 序号
+        let mut media_next = 1u32;
+        for (n, _) in &docx.entries {
+            if let Some(rest) = n.strip_prefix("word/media/image") {
+                let num: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(v) = num.parse::<u32>() {
+                    media_next = media_next.max(v + 1);
+                }
+            }
+        }
+        Ok(Ctx {
+            docx,
+            doc_xml,
+            rels,
+            ct,
+            docpr_next,
+            rel_next,
+            media_next,
+        })
+    }
+
+    fn alloc_image(&mut self, png: &[u8]) -> (String, String) {
+        let mut media = String::new();
+        loop {
+            let cand = format!("image{}.png", self.media_next);
+            self.media_next += 1;
+            let path = format!("word/media/{}", cand);
+            if self.docx.get(&path).is_none() {
+                self.docx.set(&path, png.to_vec());
+                media = cand;
+                break;
+            }
+        }
+        let rid = format!("rId{}", self.rel_next);
+        self.rel_next += 1;
+        let rel = format!(
+            "<Relationship Id=\"{}\" Type=\"{}\" Target=\"media/{}\"/>",
+            rid, REL_IMAGE, media
+        );
+        if let Some(p) = self.rels.rfind("</Relationships>") {
+            self.rels.insert_str(p, &rel);
+        } else {
+            self.rels.push_str(&rel);
+        }
+        // 确保 [Content_Types].xml 有 png 默认类型
+        if !self.ct.contains("Extension=\"png\"") && self.ct.contains("<Types") {
+            if let Some(gt) = self.ct.find('>') {
+                self.ct.insert_str(
+                    gt + 1,
+                    "<Default Extension=\"png\" ContentType=\"image/png\"/>",
+                );
+            }
+        }
+        (rid, media)
+    }
+
+    fn next_docpr(&mut self) -> u64 {
+        let id = self.docpr_next;
+        self.docpr_next += 1;
+        id
+    }
+
+    /// 若旧 rId 已不再被 document.xml 引用，则清掉 rel 与其独占的 media，避免文件越改越胖
+    fn release_rid_if_unused(&mut self, rid: &str) {
+        if rid.is_empty() {
+            return;
+        }
+        if self.doc_xml.contains(&format!("r:embed=\"{}\"", rid)) {
+            return;
+        }
+        let key = format!("Id=\"{}\"", rid);
+        let mut target: Option<String> = None;
+        let mut cut: Option<(usize, usize)> = None;
+        let mut k = 0usize;
+        while let Some(p) = find_from(&self.rels, k, "<Relationship") {
+            if let Some(te) = tag_end(self.rels.as_bytes(), p + 1) {
+                let tag = &self.rels[p..=te];
+                if tag.contains(&key) {
+                    target = attr_of_tag(tag, "Target");
+                    cut = Some((p, te + 1));
+                    break;
+                }
+                k = te + 1;
+            } else {
+                break;
+            }
+        }
+        if let Some((s, e)) = cut {
+            self.rels.replace_range(s..e, "");
+            if let Some(t) = target {
+                // 其它关系仍指向同一 Target 就不删媒体
+                let still = self.rels.contains(&format!("Target=\"{}\"", t));
+                if !still {
+                    if let Some(media) = t.strip_prefix("media/") {
+                        let path = format!("word/media/{}", media);
+                        self.docx.remove(&path);
+                    }
+                }
+            }
+        }
+    }
+
+    fn save(&mut self, input: &Path, out: Option<&Path>, in_place: bool) -> Result<PathBuf, String> {
+        self.docx.set("word/document.xml", self.doc_xml.as_bytes().to_vec());
+        self.docx
+            .set("word/_rels/document.xml.rels", self.rels.as_bytes().to_vec());
+        if !self.ct.is_empty() {
+            self.docx.set("[Content_Types].xml", self.ct.as_bytes().to_vec());
+        }
+        let dest = if in_place {
+            input.to_path_buf()
+        } else {
+            out.ok_or_else(|| "需要 --out 输出路径（或 --in-place 原地修改）".to_string())?
+                .to_path_buf()
+        };
+        let tmp = dest.with_file_name(format!(
+            ".{}.{}.tmp",
+            dest.file_name().and_then(|s| s.to_str()).unwrap_or("docx"),
+            std::process::id()
+        ));
+        self.docx.write_to(&tmp)?;
+        // 目标存在时先删再改名（Windows rename 不覆盖）
+        if dest.exists() {
+            fs::remove_file(&dest).map_err(|e| format!("替换目标 {} 失败：{}", dest.display(), e))?;
+        }
+        fs::rename(&tmp, &dest).map_err(|e| format!("移动到 {} 失败：{}", dest.display(), e))?;
+        Ok(dest)
+    }
+}
+
+// ---------------- 生成 drawing 的 run XML ----------------
+
+fn build_run_xml(rid: &str, docpr_id: u64, r: &Rendered, alt: &str) -> String {
+    let cx = (r.width_pt as f64 * EMU_PER_PT).round() as i64;
+    let cy = (r.height_pt as f64 * EMU_PER_PT).round() as i64;
+    let rpr = if r.pos_half_pt != 0 {
+        format!("<w:rPr><w:position w:val=\"{}\"/></w:rPr>", r.pos_half_pt)
+    } else {
+        String::new()
+    };
+    format!(
+        "<w:r>{rpr}<w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+<wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>\
+<wp:docPr id=\"{id}\" name=\"MathCraft Formula {id}\" descr=\"{alt}\" title=\"{alt}\"/>\
+<wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>\
+<a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"formula.png\"/>\
+<pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
+<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
+        rpr = rpr,
+        cx = cx,
+        cy = cy,
+        id = docpr_id,
+        alt = alt,
+        rid = rid
+    )
+}
+
+// ---------------- 位置计算 ----------------
+
+#[derive(Clone, Debug)]
+enum Anchor {
+    End,
+    Para(usize),
+    After(String),
+}
+
+fn parse_anchor(a: &Args) -> Result<Anchor, String> {
+    let after = a.get("after").map(|s| s.to_string());
+    let para = a.opt_usize("para")?;
+    let at = a.get("at");
+    if after.is_some() && para.is_some() {
+        return Err("--after 与 --para 只能选一个".into());
+    }
+    if let Some(after_text) = after {
+        if after_text.is_empty() {
+            return Err("--after 需要一段非空文字".into());
+        }
+        return Ok(Anchor::After(after_text));
+    }
+    if let Some(n) = para {
+        return Ok(Anchor::Para(n));
+    }
+    if let Some(v) = at {
+        if v != "end" {
+            return Err(format!("--at 只支持 end（或用 --para N / --after 文字），收到：{}", v));
+        }
+    }
+    Ok(Anchor::End)
+}
+
+fn body_insert_pos_for_new_paragraph(xml: &str) -> usize {
+    if let Some(be) = xml.rfind("</w:body>") {
+        if let Some(sp) = xml[..be].rfind("<w:sectPr") {
+            let tail = xml[sp..be].trim_end();
+            if tail.ends_with("</w:sectPr>") && !xml[sp..be].contains("</w:p>") {
+                return sp;
+            }
+        }
+        return be;
+    }
+    xml.len()
+}
+
+// ---------------- 子命令 ----------------
+
+fn cmd_render(a: &Args) -> Result<Value, String> {
+    let latex = a.need("latex")?;
+    let out = a.need("out")?;
+    let size = a.size()?;
+    let display = a.has("display");
+    let r = render_formula(latex, size, display)?;
+    let p = Path::new(out);
+    if let Some(par) = p.parent() {
+        if !par.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(par);
+        }
+    }
+    fs::write(p, &r.png).map_err(|e| format!("写 {} 失败：{}", out, e))?;
+    Ok(json!({
+        "ok": true,
+        "action": "render",
+        "out": out,
+        "latex": latex,
+        "fontSize": size as i64,
+        "display": display,
+        "widthPx": r.width_px,
+        "heightPx": r.height_px,
+        "widthPt": round2(r.width_pt),
+        "heightPt": round2(r.height_pt),
+        "belowBaselinePt": round2(r.below_pt),
+        "positionHalfPt": r.pos_half_pt,
+        "pngBytes": r.png.len(),
+    }))
+}
+
+fn cmd_list(a: &Args) -> Result<Value, String> {
+    let docx = a.need("docx")?;
+    let ctx = Ctx::load(Path::new(docx))?;
+    let paras = scan_paragraphs(&ctx.doc_xml);
+    let hits = scan_formulas(&ctx.doc_xml);
+    let items: Vec<Value> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let para_idx = paras
+                .iter()
+                .position(|&(s, e)| s <= h.draw_start && h.draw_start < e);
+            json!({
+                "index": i,
+                "latex": h.latex,
+                "fontSize": h.size,
+                "display": h.display,
+                "positionHalfPt": h.pos_half_pt.unwrap_or(0),
+                "paragraphIndex": para_idx,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "ok": true,
+        "action": "list",
+        "docx": docx,
+        "count": items.len(),
+        "formulas": items,
+    }))
+}
+
+fn cmd_insert(a: &Args) -> Result<Value, String> {
+    let docx_in = a.need("docx")?;
+    let latex = a.need("latex")?;
+    let size = a.size()?;
+    let display = a.has("display");
+    let in_place = a.has("in-place");
+    let out = a.get("out");
+    if !in_place && out.is_none() {
+        return Err("需要 --out OUT.docx（或 --in-place 原地修改）".into());
+    }
+    let anchor = parse_anchor(a)?;
+    let input = Path::new(docx_in);
+    let mut ctx = Ctx::load(input)?;
+    let r = render_formula(latex, size, display)?;
+    let (rid, media) = ctx.alloc_image(&r.png);
+    let id = ctx.next_docpr();
+    let alt = encode_alt(latex, size as i64, display);
+    let run = build_run_xml(&rid, id, &r, &alt);
+
+    let xml = &mut ctx.doc_xml;
+    let paras = scan_paragraphs(xml);
+
+    if display {
+        let new_p = format!("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>{}</w:p>", run);
+        let insert_at = match &anchor {
+            Anchor::End => body_insert_pos_for_new_paragraph(xml),
+            Anchor::Para(n) => {
+                let &(_, e) = paras
+                    .get(*n)
+                    .ok_or_else(|| format!("--para {} 超出范围（共 {} 个正文段落，0 起）", n, paras.len()))?;
+                e
+            }
+            Anchor::After(text) => {
+                let (_, pe, _) = find_text_run(xml, text)
+                    .ok_or_else(|| format!("文档里没找到文字：{}", text))?;
+                pe
+            }
+        };
+        xml.insert_str(insert_at, &new_p);
+    } else {
+        let insert_at = match &anchor {
+            Anchor::End => {
+                if let Some(&(_, e)) = paras.last() {
+                    // 插在最后一个正文段落的 </w:p> 之前
+                    find_from(xml, e.saturating_sub(6), "</w:p>")
+                        .filter(|&p| p < e)
+                        .unwrap_or(e)
+                } else {
+                    body_insert_pos_for_new_paragraph(xml)
+                }
+            }
+            Anchor::Para(n) => {
+                let &(_, e) = paras
+                    .get(*n)
+                    .ok_or_else(|| format!("--para {} 超出范围（共 {} 个正文段落，0 起）", n, paras.len()))?;
+                find_from(xml, e.saturating_sub(6), "</w:p>").filter(|&p| p < e).unwrap_or(e)
+            }
+            Anchor::After(text) => {
+                let (_, _, run_end) = find_text_run(xml, text)
+                    .ok_or_else(|| format!("文档里没找到文字：{}", text))?;
+                run_end
+            }
+        };
+        // 无段落可放时，作为新段落插入
+        if paras.is_empty() && matches!(anchor, Anchor::End) {
+            let new_p = format!("<w:p>{}</w:p>", run);
+            xml.insert_str(insert_at, &new_p);
+        } else {
+            xml.insert_str(insert_at, &run);
+        }
+    }
+    let written = ctx.save(input, out.map(Path::new), in_place)?;
+    let formulas = scan_formulas(&ctx.doc_xml).len();
+    Ok(json!({
+        "ok": true,
+        "action": "insert",
+        "docx": written.display().to_string(),
+        "latex": latex,
+        "fontSize": size as i64,
+        "display": display,
+        "widthPt": round2(r.width_pt),
+        "heightPt": round2(r.height_pt),
+        "belowBaselinePt": round2(r.below_pt),
+        "positionHalfPt": r.pos_half_pt,
+        "media": format!("word/media/{}", media),
+        "relationship": rid,
+        "docPrId": id,
+        "formulaCount": formulas,
+    }))
+}
+
+fn cmd_replace(a: &Args) -> Result<Value, String> {
+    let docx_in = a.need("docx")?;
+    let new_latex = a.need("latex")?;
+    let in_place = a.has("in-place");
+    let out = a.get("out");
+    if !in_place && out.is_none() {
+        return Err("需要 --out OUT.docx（或 --in-place 原地修改）".into());
+    }
+    let idx_opt = a.opt_usize("index")?;
+    let match_opt = a.get("match");
+    if idx_opt.is_none() && match_opt.is_none() {
+        return Err("replace 需要 --index N 或 --match \"旧LaTeX\" 指定要替换的公式".into());
+    }
+    let input = Path::new(docx_in);
+    let mut ctx = Ctx::load(input)?;
+    let hits = scan_formulas(&ctx.doc_xml);
+    if hits.is_empty() {
+        return Err("文档里没有带 formula:v1 标记的公式".into());
+    }
+    let target_idx = if let Some(n) = idx_opt {
+        if n >= hits.len() {
+            return Err(format!("--index {} 超出范围（共 {} 个公式，0 起）", n, hits.len()));
+        }
+        n
+    } else {
+        let m = match_opt.unwrap();
+        hits.iter()
+            .position(|h| h.latex == m)
+            .ok_or_else(|| format!("没找到 LaTeX 为 {} 的公式（可用 list 查看）", m))?
+    };
+    let h = &hits[target_idx];
+    let old_size = h.size.clamp(5, 96) as f32;
+    let size = if a.get("size").is_some() { a.size()? } else { old_size };
+    let display = if a.has("inline") {
+        false
+    } else if a.has("display") {
+        true
+    } else {
+        h.display
+    };
+    let r = render_formula(new_latex, size, display)?;
+    let (rid, media) = ctx.alloc_image(&r.png);
+    let id = ctx.next_docpr();
+    let alt = encode_alt(new_latex, size as i64, display);
+    let new_run = build_run_xml(&rid, id, &r, &alt);
+    let old_rid = h.rid.clone().unwrap_or_default();
+    let (rs, re) = (h.run_start, h.run_end);
+    ctx.doc_xml.replace_range(rs..re, &new_run);
+    ctx.release_rid_if_unused(&old_rid);
+    let written = ctx.save(input, out.map(Path::new), in_place)?;
+    let count = scan_formulas(&ctx.doc_xml).len();
+    Ok(json!({
+        "ok": true,
+        "action": "replace",
+        "docx": written.display().to_string(),
+        "index": target_idx,
+        "latex": new_latex,
+        "fontSize": size as i64,
+        "display": display,
+        "widthPt": round2(r.width_pt),
+        "heightPt": round2(r.height_pt),
+        "belowBaselinePt": round2(r.below_pt),
+        "positionHalfPt": r.pos_half_pt,
+        "media": format!("word/media/{}", media),
+        "relationship": rid,
+        "docPrId": id,
+        "releasedRelationship": old_rid,
+        "formulaCount": count,
+    }))
+}
+
+fn round2(v: f32) -> f64 {
+    ((v as f64) * 100.0).round() / 100.0
+}

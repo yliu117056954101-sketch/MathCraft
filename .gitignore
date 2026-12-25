@@ -5,7 +5,7 @@
 *.d
 wps/addon/wasm/*.wasm
 wps/installer/payload/addon/
-wps/installer/payload/*-service.exe
+wps/installer/payload/*.exe
 
 # ---------- 发布包 / 运行产物 / 日志 ----------
 /release/

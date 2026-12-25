@@ -14,4 +14,5 @@ pub const PAYLOAD: &[(&str, &[u8])] = &[
     ("addon/taskpane.html", include_bytes!("../payload/addon/taskpane.html")),
     ("addon/wasm/eqx_wasm.wasm", include_bytes!("../payload/addon/wasm/eqx_wasm.wasm")),
     ("mathcraft-service.exe", include_bytes!("../payload/mathcraft-service.exe")),
+    ("mathcraft-cli.exe", include_bytes!("../payload/mathcraft-cli.exe")),
 ];

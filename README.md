@@ -5,13 +5,14 @@ MathCraft 是一个本地离线的公式编辑器：**LaTeX 源码输入 + 实�
 
 - 引擎内核（`engine/`）是纯 Rust 的 `eqx` crate：LaTeX 子集解析 → 排版 → 渲染 PNG；可被其它外壳复用。
 - WPS 版外壳在 `wps/`：`eqx → WASM`、任务窗格网页、本地服务（127.0.0.1:8799）、离线安装器。
-- 当前版本：**1.2.1**（`v1.2.1` tag）。
+- 当前版本：**1.3.0**（`v1.3.0` tag）。
 
 ## 目录结构
 
 ```
 MathCraft/
 ├─ engine/                 eqx 公式引擎（独立 Rust crate，不依赖 WPS）
+├─ cli/                    mathcraft-cli：无窗口直接改 .docx 写公式（给 agent/脚本）
 │   ├─ src/                ast / latex / layout / render / edit / font / lib
 │   ├─ examples/           edit_test、probe_*、render 示例
 │   └─ assets/fonts/       latinmodern-math.otf（渲染用数学字体）
@@ -45,17 +46,18 @@ MathCraft/
 1. `cargo build --release -p eqx-wasm --target wasm32-unknown-unknown` → 拷到 `wps\addon\wasm\eqx_wasm.wasm`
 2. `cargo build --release -p mathcraft-service` → 拷到 `wps\installer\payload\mathcraft-service.exe`
 3. `wps\addon` → 同步到 `wps\installer\payload\addon`
-4. `cargo build --release -p mathcraft-installer` → 拷到 `release\MathCraft-<版本>\MathCraft-Setup-<版本>.exe`
+4. `cargo build --release -p mathcraft-cli` → 拷到 `wps\installer\payload\mathcraft-cli.exe`
+5. `cargo build --release -p mathcraft-installer` → 拷到 `release\MathCraft-<版本>\MathCraft-Setup-<版本>.exe`
 
 发布 zip：对 `release\MathCraft-<版本>\` 用系统 `Compress-Archive` 打包成
 `release\MathCraft-<版本>-offline.zip`（内含安装器 + `使用说明.txt`）。
 
 ## 安装 / 卸载
 
-- 安装（先完全退出 WPS）：`MathCraft-Setup-1.2.1.exe`（静默：`--silent`）。
+- 安装（先完全退出 WPS）：`MathCraft-Setup-1.3.0.exe`（静默：`--silent`）。
   - 解到 `%LOCALAPPDATA%\MathCraft`；写 `%APPDATA%\kingsoft\wps\jsaddons\publish.xml`（加载项名 `MathCraftWps`，旧条目清掉）；
   - 注册开机自启 `HKCU\...\Run\MathCraftService`；拉起本地服务 8799；开启 WPS 文字「显示功能区分组名」（保证自定义选项卡与内置选项卡等高）。
-- 卸载：`%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd` 或 `MathCraft-Setup-1.2.1.exe --uninstall`。
+- 卸载：`%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd` 或 `MathCraft-Setup-1.3.0.exe --uninstall`。
 - 浏览器本地预览（不需要 WPS）：
   ```bash
   cd wps/addon
@@ -77,6 +79,26 @@ node source_layout_test.mjs     # 400px / 320px 任务窗格布局截图
 真机验证：`tools/wpsgui.py` 提供窗口定位/点击/截图辅助，配合 `os.startfile` 打开测试文档
 （如 `E:\_liuyang\_workspace\wc_formula_test\inline\wps_test.docx`），在 WPS 里点「MathCraft」选项卡 →
 「插入/编辑公式」。
+
+## 无窗口写入：mathcraft-cli（给 agent / 自动化）
+
+不需要启动 WPS、不弹任务窗格，直接改磁盘上的 `.docx`；安装后在
+`%LOCALAPPDATA%\MathCraft\mathcraft-cli.exe`，构建产物在 `target\release\mathcraft-cli.exe`。
+
+```bash
+mathcraft-cli list    --docx in.docx
+mathcraft-cli insert  --docx in.docx --out out.docx --latex "\frac{a}{b}"            # 行内，文末
+mathcraft-cli insert  --docx in.docx --out out.docx --latex "E=mc^2" --after "设函数"
+mathcraft-cli insert  --docx in.docx --out out.docx --latex "\sum_{i=1}^n i^2" --display   # 行间居中新段
+mathcraft-cli replace --docx in.docx --out out.docx --index 1 --latex "\sqrt{ab}-2-1"
+mathcraft-cli replace --docx in.docx --out out.docx --match "旧LaTeX" --latex "新LaTeX" --size 12
+mathcraft-cli render  --latex "x^2+y^2" --out f.png
+```
+
+- 写入 PNG 到 `word/media/`，alt=`formula:v1:<base64 JSON>`，行内按基线写 `w:position`（与编辑器一致）。
+- `--out` 输出新文件，或 `--in-place` 原地修改；成功打印一行 JSON，失败非 0 退出。
+- 限制：只改磁盘文件（WPS 正开着的文档先关闭/另存再改）；定位用「文末 / 第 N 个正文段落 / 第一个包含指定文字的 run 之后」；
+  不改动表格内段落（`--para` 只数正文段落）。
 
 ## 复用引擎（给 WordCraft 等）
 
