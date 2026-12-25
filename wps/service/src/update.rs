@@ -201,10 +201,6 @@ fn curl_bin() -> String {
     std::env::var("MATHCRAFT_CURL").unwrap_or_else(|_| "curl.exe".to_string())
 }
 
-fn is_loopback(url: &str) -> bool {
-    url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") || url.starts_with("http://[::1]")
-}
-
 /// 清掉从父进程继承的代理环境变量：curl 默认直连（服务由安装器/开机自启拉起时环境很干净；
 /// 从终端/其它宿主继承的 HTTP_PROXY 往往不适用于后台服务，避免更新检查被错误代理卡住）
 fn clean_proxy_env(cmd: &mut Command) {
@@ -236,9 +232,8 @@ fn fetch_text(url: &str, timeout_s: u32) -> Result<String, String> {
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
-    if is_loopback(url) {
-        cmd.arg("--noproxy").arg("*");
-    }
+    // 更新请求统一直连（忽略环境/配置里的代理，避免后台服务被不适用代理卡住）
+    cmd.arg("--noproxy").arg("*");
     clean_proxy_env(&mut cmd);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -285,9 +280,8 @@ fn fetch_to(url: &str, out: &Path, timeout_s: u32) -> Result<(), String> {
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::piped());
-    if is_loopback(url) {
-        cmd.arg("--noproxy").arg("*");
-    }
+    // 更新请求统一直连（忽略环境/配置里的代理，避免后台服务被不适用代理卡住）
+    cmd.arg("--noproxy").arg("*");
     clean_proxy_env(&mut cmd);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
