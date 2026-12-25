@@ -12,7 +12,12 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const PORT: u16 = 8799;
 const MAX_HEADER: usize = 64 * 1024;
@@ -78,6 +83,192 @@ fn send(stream: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) {
     let _ = stream.flush();
 }
 
+fn send_attachment(stream: &mut TcpStream, status: &str, ctype: &str, filename: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        status,
+        ctype,
+        body.len(),
+        filename
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// 生成纯存储（不压缩）ZIP：服务端自己打包诊断包，不依赖子进程/外部 cli
+fn zip_stored(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+    let dos_time: u16 = 0;
+    let dos_date: u16 = 0x0021; // 1980-01-01
+    for (name, data) in files {
+        let name_b = name.as_bytes();
+        let crc = crc32(data);
+        let offset = out.len() as u32;
+        // local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 文件名
+        out.extend_from_slice(&0u16.to_le_bytes()); // stored
+        out.extend_from_slice(&dos_time.to_le_bytes());
+        out.extend_from_slice(&dos_date.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_b);
+        out.extend_from_slice(data);
+        // central directory entry
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0x0800u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&dos_time.to_le_bytes());
+        central.extend_from_slice(&dos_date.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_b);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    // end of central directory
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn diag_summary_text(d: &serde_json::Value) -> String {
+    let mut l: Vec<String> = Vec::new();
+    let s = |k: &str| d.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let n = |k: &str| d.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
+    l.push(format!("MathCraft 诊断包（服务 v{}）", env!("CARGO_PKG_VERSION")));
+    l.push(format!("加载状态：{} ({})", s("addonState"), if d.get("addonLoaded").and_then(|v| v.as_bool()).unwrap_or(false) { "已加载" } else { "未加载/未知" }));
+    if !s("addonLoadedHint").is_empty() {
+        l.push(format!("提示：{}", s("addonLoadedHint")));
+    }
+    l.push(format!("WPS 进程：{} 个（有窗口 {}，疑似残留 {}）", n("wpsProcessCount"), n("wpsVisibleCount"), n("wpsResidualCount")));
+    if let Some(procs) = d.get("wpsProcesses").and_then(|v| v.as_array()) {
+        for p in procs {
+            l.push(format!(
+                "  pid={} 启动时间={} 有窗口={} 残留={}",
+                p.get("pid").and_then(|v| v.as_u64()).unwrap_or(0),
+                p.get("startedAt").and_then(|v| v.as_i64()).unwrap_or(0),
+                p.get("hasWindow").and_then(|v| v.as_bool()).unwrap_or(false),
+                p.get("residual").and_then(|v| v.as_bool()).unwrap_or(false)
+            ));
+        }
+    }
+    l.push(format!("最近 ribbon.xml 请求：{}", n("lastRibbonRequestAt")));
+    l.push(format!("最近 addon 请求：{}；累计 {} 次", n("lastAddonRequestAt"), n("addonRequestCount")));
+    if let Some(px) = d.get("publishXml") {
+        l.push(format!("publish.xml：exists={} MathCraftWps={} localUrl={}", px.get("exists").and_then(|v| v.as_bool()).unwrap_or(false), px.get("hasMathCraftWps").and_then(|v| v.as_bool()).unwrap_or(false), px.get("hasLocalUrl").and_then(|v| v.as_bool()).unwrap_or(false)));
+    }
+    if let Some(ax) = d.get("authAddin") {
+        l.push(format!("authaddin.json：{}", ax.to_string()));
+    }
+    l.push(format!("安装目录：{}", s("baseDir")));
+    l.push(String::new());
+    l.push("更多信息见 diag.json / service.log；也可运行 mathcraft-cli doctor 查看人话结论。".to_string());
+    l.join("\r\n")
+}
+
+/// 生成诊断包 zip 字节（服务端原生打包，不依赖外部进程）
+fn build_diag_zip() -> Result<Vec<u8>, String> {
+    let base = base_dir();
+    let snap = diag::snapshot_json();
+    let data_dir = snap
+        .get("baseDir")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| base.clone());
+    let mut files: Vec<(&str, Vec<u8>)> = Vec::new();
+    files.push(("summary.txt", diag_summary_text(&snap).into_bytes()));
+    files.push(("diag.json", serde_json::to_string_pretty(&snap).unwrap_or_else(|_| snap.to_string()).into_bytes()));
+    for (real, entry) in [("service.log", "service.log"), ("update.json", "update.json")] {
+        if let Ok(b) = fs::read(data_dir.join(real)) {
+            files.push((entry, b));
+        }
+    }
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    let jsdir = PathBuf::from(appdata).join("kingsoft").join("wps").join("jsaddons");
+    for (real, entry) in [("publish.xml", "publish.xml"), ("authaddin.json", "authaddin.json")] {
+        if let Ok(b) = fs::read(jsdir.join(real)) {
+            files.push((entry, b));
+        }
+    }
+    let mut tl = String::new();
+    if let Some(procs) = snap.get("wpsProcesses").and_then(|v| v.as_array()) {
+        for p in procs {
+            tl.push_str(&format!(
+                "wps.exe pid={} startedAt={} hasWindow={} residual={}\r\n",
+                p.get("pid").and_then(|v| v.as_u64()).unwrap_or(0),
+                p.get("startedAt").and_then(|v| v.as_i64()).unwrap_or(0),
+                p.get("hasWindow").and_then(|v| v.as_bool()).unwrap_or(false),
+                p.get("residual").and_then(|v| v.as_bool()).unwrap_or(false)
+            ));
+        }
+    }
+    if tl.is_empty() {
+        tl.push_str("(no wps.exe)\r\n");
+    }
+    files.push(("wps_tasklist.txt", tl.into_bytes()));
+    let meta = format!(
+        "{{\"serviceVersion\":\"{}\",\"generatedBy\":\"mathcraft-service /diag/zip\",\"baseDir\":\"{}\"}}",
+        env!("CARGO_PKG_VERSION"),
+        data_dir.display().to_string().replace('\\', "\\\\")
+    );
+    files.push(("meta.json", meta.into_bytes()));
+    Ok(zip_stored(&files))
+}
+
+/// 找到安装目录里的卸载程序（MathCraft-Setup-<ver>.exe，取版本名最大的）
+fn find_setup_exe(dir: &Path) -> Option<PathBuf> {
+    let cur = dir.join(format!("MathCraft-Setup-{}.exe", env!("CARGO_PKG_VERSION")));
+    if cur.is_file() {
+        return Some(cur);
+    }
+    let rd = fs::read_dir(dir).ok()?;
+    let mut best: Option<PathBuf> = None;
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.starts_with("MathCraft-Setup-") && name.ends_with(".exe") {
+            if best.as_ref().map(|b| name > b.file_name().unwrap().to_string_lossy().to_string()).unwrap_or(true) {
+                best = Some(ent.path());
+            }
+        }
+    }
+    best
+}
+
 fn send_status(stream: &mut TcpStream, status: &str) {
     let head = format!("HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status);
     let _ = stream.write_all(head.as_bytes());
@@ -89,6 +280,7 @@ fn status_for(status: u16) -> &'static str {
         200 => "200 OK",
         204 => "204 No Content",
         400 => "400 Bad Request",
+        403 => "403 Forbidden",
         404 => "404 Not Found",
         405 => "405 Method Not Allowed",
         413 => "413 Payload Too Large",
@@ -232,6 +424,51 @@ fn handle(mut stream: TcpStream, addon_dir: PathBuf, tmp_dir: PathBuf, host_defa
         ("GET", "/diag") => {
             let body = diag::snapshot_json().to_string();
             send(&mut stream, status_for(200), "application/json; charset=utf-8", body.as_bytes());
+            return;
+        }
+        ("GET", "/diag/zip") => {
+            match build_diag_zip() {
+                Ok(data) => send_attachment(&mut stream, status_for(200), "application/zip", "MathCraft-diag.zip", &data),
+                Err(e) => {
+                    let js = format!("{{\"ok\":false,\"error\":\"{}\"}}", e.replace('\\', "\\\\").replace('"', "\\\""));
+                    send(&mut stream, status_for(500), "application/json; charset=utf-8", js.as_bytes());
+                }
+            }
+            return;
+        }
+        ("POST", "/sys/uninstall") => {
+            // 管理页「卸载」：要求自定义头，避免跨站简单请求误触
+            let ok_header = header_value(&head, "x-mathcraft-action")
+                .map(|v| v.eq_ignore_ascii_case("confirm"))
+                .unwrap_or(false);
+            if !ok_header {
+                send(&mut stream, "403 Forbidden", "application/json; charset=utf-8", b"{\"ok\":false,\"error\":\"missing X-MathCraft-Action: confirm\"}");
+                return;
+            }
+            let dir = base_dir();
+            match find_setup_exe(&dir) {
+                Some(setup) => {
+                    diag::log_diag_line(&format!("收到卸载请求，准备启动：{}", setup.display()));
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(800));
+                        let mut cmd = Command::new(&setup);
+                        cmd.arg("--uninstall")
+                            .arg("--silent")
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null());
+                        #[cfg(windows)]
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                        let _ = cmd.spawn();
+                    });
+                    let js = "{\"ok\":true,\"message\":\"已开始卸载 MathCraft（后台服务将退出，安装目录会被清理）\"}";
+                    send(&mut stream, status_for(200), "application/json; charset=utf-8", js.as_bytes());
+                }
+                None => {
+                    let js = "{\"ok\":false,\"error\":\"找不到 MathCraft-Setup-*.exe 卸载程序\"}";
+                    send(&mut stream, status_for(404), "application/json; charset=utf-8", js.as_bytes());
+                }
+            }
             return;
         }
         ("POST", "/upload-png") => {

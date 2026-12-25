@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["engine", "cli", "wps/wasm", "wps/service", "wps/installer"]
+members = ["engine", "cli", "wps/wasm", "wps/service", "wps/tray", "wps/installer"]
 
 [profile.release]
 opt-level = "z"

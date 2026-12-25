@@ -1,0 +1,143 @@
+// 管理界面 UI 测试（Playwright，静态服务 8812 + 拦截 /update/*、/diag、/sys/uninstall）
+import { chromium } from 'file:///E:/_liuyang/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
+import fs from 'fs';
+
+const EXE = 'C:/Users/yliu_/AppData/Local/ms-playwright/chromium-1234/chrome-win64/chrome.exe';
+const ROOT = 'E:/_liuyang/_workspace/MathCraft';
+const OUT = ROOT + '/shots';
+fs.mkdirSync(OUT, { recursive: true });
+const PAGE_URL = 'http://127.0.0.1:8812/manage.html';
+
+const browser = await chromium.launch({ executablePath: EXE, headless: true });
+const page = await browser.newPage({ viewport: { width: 1060, height: 900 }, deviceScaleFactor: 2 });
+const errors = [];
+page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+
+const st = {
+  ok: true, current: '1.5.0', latest: '1.5.1', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.5.1（当前 v1.5.0）', wpsRunning: false, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.1',
+  installerPath: '',
+  config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
+  wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
+  lastRibbonRequestAt: 1790000000, addonRequestCount: 8, addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
+};
+const diag = {
+  ok: true, version: '1.5.0', addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
+  wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
+  wpsProcesses: [{ pid: 100, startedAt: 1789999000, hasWindow: true, residual: false },
+                 { pid: 101, startedAt: 1789999001, hasWindow: false, residual: false }],
+  lastRibbonRequestAt: 1790000000, lastAddonRequestAt: 1790000000, addonRequestCount: 8,
+  recentAddonRequests: [{ at: 1790000000, method: 'GET', path: '/ribbon.xml', status: 200, ua: 'WPS' }],
+  publishXml: { exists: true, hasMathCraftWps: true, hasLocalUrl: true },
+  authAddin: { exists: true, mathcraft: [{ enable: true, isload: true, path: 'http://127.0.0.1:8799' }] },
+  baseDir: 'C:\\Users\\test\\AppData\\Local\\MathCraft', serviceStartedAt: 1789998000, now: 1790000100,
+};
+const calls = [];
+const fail = (m) => { throw new Error(m); };
+
+await page.route('**/update/status', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) }));
+await page.route('**/update/**', async (route) => {
+  const req = route.request();
+  const path = new URL(req.url()).pathname;
+  const body = req.postData() ? JSON.parse(req.postData()) : {};
+  calls.push({ path, method: req.method(), body, headers: req.headers() });
+  if (path === '/update/config') {
+    if (body.autoDownload !== undefined) st.config.autoDownload = !!body.autoDownload;
+    if (body.baselineAlign !== undefined) st.config.baselineAlign = !!body.baselineAlign;
+    if (body.skipVersion !== undefined) { st.config.skipVersion = body.skipVersion; st.skipped = !!body.skipVersion; }
+    if (body.clearSkip) { st.config.skipVersion = ''; st.skipped = false; }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
+  }
+  if (path === '/update/check') {
+    st.message = '发现新版本 v1.5.1（当前 v1.5.0）';
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
+  }
+  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
+});
+await page.route('**/diag', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(diag) }));
+await page.route('**/sys/uninstall', async (route) => {
+  const req = route.request();
+  calls.push({ path: '/sys/uninstall', method: req.method(), body: req.postData() ? JSON.parse(req.postData()) : {}, headers: req.headers() });
+  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, message: '已开始卸载 MathCraft' }) });
+});
+
+await page.goto(PAGE_URL);
+await page.waitForFunction('document.getElementById("upCur").textContent === "v1.5.0"', null, { timeout: 8000 });
+await page.waitForTimeout(400);
+const init = await page.evaluate(() => ({
+  title: document.title,
+  hero: document.getElementById('heroVer').textContent,
+  cur: document.getElementById('upCur').textContent,
+  latest: document.getElementById('upLatest').textContent,
+  head: document.getElementById('upHeadState').textContent,
+  ac: document.getElementById('upAutoCheck').checked,
+  ad: document.getElementById('upAutoDownload').checked,
+  ai: document.getElementById('upAutoInstall').checked,
+  bl: document.getElementById('optBaseline').checked,
+  addon: document.getElementById('addonBadge').textContent,
+  addonDesc: document.getElementById('addonDesc').textContent,
+  pathOk: document.getElementById('pathInstall').textContent.includes('MathCraft'),
+  overflowX: document.documentElement.scrollWidth > window.innerWidth,
+}));
+if (init.title !== 'MathCraft 管理 · v1.5.0') fail('title wrong: ' + init.title);
+if (init.cur !== 'v1.5.0' || init.latest !== 'v1.5.1' || !init.head.includes('发现新版本')) fail('version/status wrong: ' + JSON.stringify(init));
+if (!init.ac || init.ad || init.ai || !init.bl) fail('toggle defaults wrong');
+if (init.addon !== '已加载' || !init.addonDesc.includes('WPS 进程 2 个')) fail('diag badge wrong: ' + JSON.stringify(init));
+if (!init.pathOk || init.overflowX) fail('path/overflow wrong: ' + JSON.stringify(init));
+console.log('1) 初始渲染：版本/开关/加载状态/路径 正确');
+await page.screenshot({ path: `${OUT}/manage_test_1_initial.png`, fullPage: true });
+
+// 2) 开关
+await page.locator('label.switch:has(#upAutoDownload)').click();
+await page.waitForTimeout(400);
+if (!calls.some((c) => c.path === '/update/config' && c.body.autoDownload === true)) fail('未 POST autoDownload=true');
+await page.locator('label.switch:has(#optBaseline)').click();
+await page.waitForTimeout(350);
+if (!calls.some((c) => c.path === '/update/config' && c.body.baselineAlign === false)) fail('未 POST baselineAlign=false');
+console.log('2) 开关：autoDownload / baselineAlign → POST /update/config 正确');
+
+// 3) 诊断展开 / 复制按钮存在
+await page.click('#btnDiagToggle');
+await page.waitForTimeout(350);
+const dtxt = await page.textContent('#diagText');
+if (!dtxt.includes('加载状态：loaded') || !dtxt.includes('pid=100')) fail('diag text wrong: ' + dtxt.slice(0, 120));
+if (await page.evaluate('document.getElementById("diagBody").hidden')) fail('diag body still hidden');
+console.log('3) 诊断展开：摘要含加载状态/进程/请求');
+await page.screenshot({ path: `${OUT}/manage_test_2_diag.png`, fullPage: true });
+
+// 4) 欢迎页弹窗
+await page.click('#btnWelcome');
+await page.waitForTimeout(250);
+if (await page.evaluate('document.getElementById("welcomeModal").hidden')) fail('欢迎页弹窗未打开');
+await page.screenshot({ path: `${OUT}/manage_test_3_welcome.png` });
+await page.click('#welcomeOk');
+await page.waitForTimeout(200);
+if (!(await page.evaluate('document.getElementById("welcomeModal").hidden'))) fail('欢迎页弹窗未关闭');
+console.log('4) 欢迎页弹窗打开/关闭正常');
+
+// 5) 卸载确认：必须带 X-MathCraft-Action: confirm
+await page.click('#btnUninstall');
+await page.waitForTimeout(250);
+if (await page.evaluate('document.getElementById("uninstallModal").hidden')) fail('卸载弹窗未打开');
+await page.screenshot({ path: `${OUT}/manage_test_4_uninstall.png` });
+await page.click('#uninstallConfirm');
+await page.waitForTimeout(500);
+const uc = calls.find((c) => c.path === '/sys/uninstall');
+if (!uc || uc.method !== 'POST' || uc.body.confirm !== true) fail('未 POST /sys/uninstall {confirm:true}');
+if (!uc.headers['x-mathcraft-action'] || uc.headers['x-mathcraft-action'] !== 'confirm') fail('缺少 X-MathCraft-Action 头: ' + JSON.stringify(uc.headers));
+const offlineShown = await page.evaluate('!document.getElementById("offlineBar").hidden');
+if (!offlineShown) fail('卸载开始后应显示提示条');
+console.log('5) 卸载确认：POST /sys/uninstall + X-MathCraft-Action: confirm，提示显示');
+
+// 6) 窄屏不横向溢出
+await page.setViewportSize({ width: 560, height: 900 });
+await page.waitForTimeout(300);
+if (await page.evaluate('document.documentElement.scrollWidth > window.innerWidth')) fail('窄屏横向溢出');
+await page.screenshot({ path: `${OUT}/manage_test_5_narrow.png`, fullPage: true });
+console.log('6) 560px 窄屏无横向溢出');
+
+if (errors.length) fail('页面有报错: ' + errors.join(' | '));
+console.log('MANAGE UI TEST PASSED');
+await browser.close();

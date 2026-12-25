@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MathCraft 管理</title>
+  <link rel="icon" href="images/mathcraft.ico" />
+  <link rel="stylesheet" href="manage/manage.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <img class="hero-icon" src="images/formula.svg" alt="MathCraft" />
+      <div class="hero-main">
+        <div class="hero-title">
+          <h1>MathCraft</h1>
+          <span class="ver-pill" id="heroVer">版本 1.5.0</span>
+        </div>
+        <div class="hero-sub">LaTeX 公式编辑器 · WPS 文字加载项</div>
+        <div class="hero-meta">
+          <span>版本 <b id="metaVer">1.5.0</b> · Windows 64 位</span>
+          <span>个人自用免费软件，不提供任何担保。</span>
+          <a href="https://github.com/yliu117056954101-sketch/MathCraft" target="_blank" rel="noreferrer">源代码</a>
+          <a href="https://github.com/yliu117056954101-sketch/MathCraft/releases/latest" target="_blank" rel="noreferrer">更新日志</a>
+        </div>
+        <a class="btn btn-outline hero-github" href="https://github.com/yliu117056954101-sketch/MathCraft" target="_blank" rel="noreferrer">到 GitHub 查看 MathCraft</a>
+      </div>
+    </header>
+
+    <div id="offlineBar" class="offline-bar" hidden>连不上本地服务（127.0.0.1:8799）。请确认 MathCraft 已安装并运行，然后点「刷新」。</div>
+
+    <!-- 更新 -->
+    <section class="card" id="cardUpdate">
+      <div class="row row-click" id="updateHead" role="button" tabindex="0">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 19h14"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">更新</div>
+          <div class="row-desc">更新渠道、自动检查与安装新版本</div>
+        </div>
+        <div class="row-side">
+          <span class="muted" id="upHeadState">读取中…</span>
+          <span class="chev" id="upChev">⌄</span>
+        </div>
+      </div>
+      <div class="card-body" id="updateBody">
+        <div class="up-summary">
+          <div class="up-line"><span>当前版本 <b id="upCur">—</b></span><span>最新版本 <b id="upLatest">—</b></span><span class="up-state" id="upState">空闲</span></div>
+          <div class="up-msg" id="upMsg"></div>
+          <div class="btn-row">
+            <button class="btn" id="upCheck" type="button">立即检查</button>
+            <button class="btn" id="upDownload" type="button">下载更新</button>
+            <button class="btn btn-accent" id="upInstall" type="button">立即更新</button>
+            <button class="btn btn-ghost" id="upSkip" type="button" hidden>跳过此版本</button>
+            <button class="btn btn-ghost" id="upUnskip" type="button" hidden>恢复跳过</button>
+            <a class="link-inline" id="upRelease" href="https://github.com/yliu117056954101-sketch/MathCraft/releases/latest" target="_blank" rel="noreferrer">查看 Release 说明</a>
+          </div>
+        </div>
+
+        <div class="subhead">更新后显示新功能</div>
+        <div class="row row-plain">
+          <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
+          <div class="row-main">
+            <div class="row-title">新版本亮点</div>
+            <div class="row-desc">每次更新后首次打开管理界面会显示本次更新要点（只弹一次）；关闭后不再打扰。</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="optWhatsNew" /><span class="sw"></span></label>
+        </div>
+        <div class="row row-plain">
+          <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9M12 7v5l3 2"/></svg></span>
+          <div class="row-main">
+            <div class="row-title">自动检查更新</div>
+            <div class="row-desc">后台服务启动约 12 秒后检查一次，之后每 24 小时检查 GitHub 最新版本。</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="upAutoCheck" /><span class="sw"></span></label>
+        </div>
+        <div class="row row-plain">
+          <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v11m0 0l-4-4m4 4l4-4M5 20h14"/></svg></span>
+          <div class="row-main">
+            <div class="row-title">自动下载更新包</div>
+            <div class="row-desc">发现新版本时在后台下载安装包并校验 SHA-256，下载过程不影响 WPS。</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="upAutoDownload" /><span class="sw"></span></label>
+        </div>
+        <div class="row row-plain">
+          <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span>
+          <div class="row-main">
+            <div class="row-title">自动安装更新</div>
+            <div class="row-desc">仅在已下载且 WPS 完全退出时静默安装；绝不强制关闭正在使用的 WPS。</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="upAutoInstall" /><span class="sw"></span></label>
+        </div>
+        <div class="tip" id="upTip">提示：安装更新需先保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后会自动完成。</div>
+      </div>
+    </section>
+
+    <!-- 欢迎页 / 常规 -->
+    <section class="card">
+      <div class="row">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 9h16M8 13h8M8 16h5"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">欢迎页</div>
+          <div class="row-desc">如何在 WPS 里插入、编辑公式，以及常用操作速览</div>
+        </div>
+        <div class="row-side"><button class="btn" id="btnWelcome" type="button">重新打开</button></div>
+      </div>
+      <div class="row">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19h16M6 16V7m4 9V4m4 12v-7m4 7v-4"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">行内公式基线对齐</div>
+          <div class="row-desc">用 run 级字符位置（w:position）把行内公式按基线深度下移；遇到异常排版可关闭（关闭后新公式底部略高，正文不受影响）。</div>
+        </div>
+        <div class="row-side"><label class="switch"><input type="checkbox" id="optBaseline" /><span class="sw"></span></label></div>
+      </div>
+      <div class="row">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 4h10v16H7zM10 8h4M10 12h4M10 16h2"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">新建公式跟随段落字号</div>
+          <div class="row-desc">1.4.4 起默认开启：光标在 14pt / 12pt / 五号文字后，窗格字号自动跟随该处字号；在 WPS 窗格里用「跟随」按钮或 A−/A+ 调整。</div>
+        </div>
+        <div class="row-side"><span class="pill">默认开启</span></div>
+      </div>
+    </section>
+
+    <!-- 反馈与诊断 -->
+    <section class="card" id="cardFeedback">
+      <div class="row">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4V5z"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">反馈问题与建议</div>
+          <div class="row-desc">报告问题时附上版本和最近的日志；诊断包包含服务日志、加载状态、WPS 进程与配置</div>
+        </div>
+        <div class="row-side">
+          <button class="btn" id="btnDiagToggle" type="button">查看诊断</button>
+          <button class="btn" id="btnDiagZip" type="button">导出诊断包</button>
+          <button class="btn btn-ghost" id="btnDiagCopy" type="button">复制诊断</button>
+        </div>
+      </div>
+      <div class="diag-body" id="diagBody" hidden>
+        <pre id="diagText">读取中…</pre>
+      </div>
+    </section>
+
+    <!-- 加载与诊断 -->
+    <div class="section-label">加载与诊断</div>
+    <section class="card">
+      <div class="row">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16v10H4zM8 11h.01M12 11h.01M16 11h.01"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">加载项状态 <span class="badge" id="addonBadge">读取中</span></div>
+          <div class="row-desc" id="addonDesc">WPS 是否已拉取 ribbon.xml、是否有无窗口残留进程</div>
+          <div class="hint" id="addonHint" hidden></div>
+        </div>
+        <div class="row-side"><button class="btn" id="btnDiagRefresh" type="button">刷新</button></div>
+      </div>
+      <div class="row">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12a7 7 0 0 1 14 0M5 12v5m14-5v5M3 14h4v5H3zM17 14h4v5h-4z"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">本地服务 <span class="dot-ok" id="svcDot"></span></div>
+          <div class="row-desc" id="svcDesc">127.0.0.1:8799 · 仅监听本机 · 不联网</div>
+        </div>
+        <div class="row-side"><span class="pill" id="svcState">读取中…</span></div>
+      </div>
+    </section>
+
+    <div class="section-label">网络与文件位置</div>
+    <section class="card">
+      <div class="row">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">更新渠道</div>
+          <div class="row-desc">GitHub Releases（仅更新检查与下载时联网，运行公式完全离线）</div>
+        </div>
+        <div class="row-side"><a class="btn" href="https://github.com/yliu117056954101-sketch/MathCraft/releases/latest" target="_blank" rel="noreferrer">打开 Releases</a></div>
+      </div>
+      <div class="row">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6zM9 12h6M9 16h6"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">设置文件</div>
+          <div class="row-desc path" id="pathConfig">—</div>
+        </div>
+        <div class="row-side"><button class="btn btn-ghost btn-copy" data-path="pathConfig" type="button">复制路径</button></div>
+      </div>
+      <div class="row">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5h14v14H5zM8 9h8M8 13h8M8 17h5"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">日志文件</div>
+          <div class="row-desc path" id="pathLog">—</div>
+        </div>
+        <div class="row-side"><button class="btn btn-ghost btn-copy" data-path="pathLog" type="button">复制路径</button></div>
+      </div>
+      <div class="row">
+        <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">安装目录</div>
+          <div class="row-desc path" id="pathInstall">—</div>
+        </div>
+        <div class="row-side"><button class="btn btn-ghost btn-copy" data-path="pathInstall" type="button">复制路径</button></div>
+      </div>
+    </section>
+
+    <div class="section-label">卸载</div>
+    <section class="card">
+      <div class="row">
+        <span class="row-ico danger" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v6M14 11v6"/></svg></span>
+        <div class="row-main">
+          <div class="row-title">从这台电脑卸载 MathCraft</div>
+          <div class="row-desc">删除程序、WPS 加载项、桌面快捷方式、托盘和后台服务；不会改动你的文档。</div>
+        </div>
+        <div class="row-side"><button class="btn btn-danger" id="btnUninstall" type="button">卸载…</button></div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      MathCraft · 本地离线运行，仅监听 127.0.0.1:8799 · 源码与更新在 GitHub
+    </footer>
+  </div>
+
+  <!-- 欢迎页弹窗 -->
+  <div class="modal-mask" id="welcomeModal" hidden>
+    <div class="modal" role="dialog" aria-label="欢迎使用 MathCraft">
+      <div class="modal-head">
+        <span>欢迎使用 MathCraft</span>
+        <button class="modal-x" id="welcomeClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <ol class="steps">
+          <li><b>在 WPS 文字里插入公式</b><br>打开任意 .docx → 功能区「MathCraft」→「插入/编辑公式」打开任务窗格 → 输入 LaTeX（或点模板/符号）→ 点「确定」。行内/行间、字号（默认跟随段落）都可在窗格顶部切换。</li>
+          <li><b>编辑已有公式</b><br>在文档里<b>单击</b>公式图片（双击无效）→ 源码回填 → 修改后点「确定」原地替换；点正文空白即复位为新公式。</li>
+          <li><b>调整字号与基线</b><br>新建公式默认跟随光标处文字字号；点 A−/A+ 转手动、点「跟随」恢复。行内公式会自动与正文基线对齐；异常环境可在管理界面关闭「行内公式基线对齐」。</li>
+          <li><b>快捷入口</b><br>桌面「MathCraft」快捷方式与系统托盘图标可随时打开本管理界面；「打开公式编辑器」是独立预览小窗（不连接 WPS 文档）。</li>
+          <li><b>遇到问题</b><br>先在本页「查看诊断 / 导出诊断包」，或运行 <code>mathcraft-cli doctor</code>；WPS 里没有 MathCraft 选项卡时，多为残留 wps.exe，完全退出所有 WPS 进程后重开即可。</li>
+        </ol>
+      </div>
+      <div class="modal-foot"><button class="btn btn-accent" id="welcomeOk" type="button">知道了</button></div>
+    </div>
+  </div>
+
+  <!-- 卸载确认弹窗 -->
+  <div class="modal-mask" id="uninstallModal" hidden>
+    <div class="modal" role="dialog" aria-label="卸载 MathCraft">
+      <div class="modal-head">
+        <span>卸载 MathCraft？</span>
+        <button class="modal-x" id="uninstallClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p>将删除：</p>
+        <ul class="plain-list">
+          <li>本地服务、托盘程序与桌面/开始菜单快捷方式</li>
+          <li>WPS 加载项登记（publish.xml 中的 MathCraftWps）与自启项</li>
+          <li>安装目录 <code id="uninstallDir">%LOCALAPPDATA%\MathCraft</code>（含设置与日志）</li>
+        </ul>
+        <p class="muted">不会删除你的文档和已插入文档的公式图片（图片与 alt 元数据仍保留在 .docx 里）。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="uninstallCancel" type="button">取消</button>
+        <button class="btn btn-danger-solid" id="uninstallConfirm" type="button">确认卸载</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="manage/manage.js"></script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 //! MathCraft 离线安装/卸载器（单文件 exe，内嵌加载项与本地服务）
 //! 安装：把文件解到 %LOCALAPPDATA%\MathCraft，写 publish.xml、注册 HKCU 开机自启并启动本地服务；
 //! 并自动迁移旧版 FormulaPad（清理旧入口、旧自启项与旧目录）。
-//! 卸载：MathCraft-Setup-1.4.5.exe --uninstall（或 Windows 设置→应用→已安装的应用）
+//! 卸载：MathCraft-Setup-1.5.0.exe --uninstall（或 Windows 设置→应用→已安装的应用）
 #![windows_subsystem = "console"]
 
 mod payload_files;
@@ -19,14 +19,16 @@ use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const APP_NAME: &str = "MathCraft";
-const VERSION: &str = "1.4.5";
+const VERSION: &str = "1.5.0";
 const SERVICE_EXE: &str = "mathcraft-service.exe";
-const SETUP_EXE: &str = "MathCraft-Setup-1.4.5.exe";
+const TRAY_EXE: &str = "mathcraft-tray.exe";
+const SETUP_EXE: &str = "MathCraft-Setup-1.5.0.exe";
 const UNINSTALL_CMD: &str = "卸载MathCraft.cmd";
 const README_NAME: &str = "使用说明.txt";
 const PORT: u16 = 8799;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "MathCraftService";
+const RUN_VALUE_TRAY: &str = "MathCraftTray";
 const LEGACY_APP_NAME: &str = "FormulaPad";
 const LEGACY_SERVICE_EXE: &str = "formulapad-service.exe";
 const LEGACY_RUN_VALUE: &str = "FormulaPadService";
@@ -157,6 +159,7 @@ fn kill_pid(pid: &str) {
 
 /// 停掉正在占用 8799 的 MathCraft / 旧版 FormulaPad 服务（按 exe 名 + 端口属主两种方式）
 fn stop_service() {
+    let _ = hidden("taskkill", &["/IM", TRAY_EXE, "/F"]);
     let _ = hidden("taskkill", &["/IM", SERVICE_EXE, "/F"]);
     let _ = hidden("taskkill", &["/IM", LEGACY_SERVICE_EXE, "/F"]);
     if let Some(out) = hidden("netstat", &["-ano", "-p", "tcp"]) {
@@ -280,6 +283,10 @@ fn set_ribbon_group_names() -> bool {
 
 /// 直接调用 Windows 注册表 API 写/删 HKCU Run 项（不依赖 reg.exe）
 fn set_autostart(svc_path: &Path) -> bool {
+    set_autostart_value(RUN_VALUE, svc_path)
+}
+
+fn set_autostart_value(value_name: &str, exe_path: &Path) -> bool {
     let sub = wide(RUN_KEY);
     let mut hkey: isize = 0;
     let rc = unsafe {
@@ -298,8 +305,8 @@ fn set_autostart(svc_path: &Path) -> bool {
     if rc != 0 {
         return false;
     }
-    let name = wide(RUN_VALUE);
-    let data: Vec<u16> = format!("\"{}\"", svc_path.display())
+    let name = wide(value_name);
+    let data: Vec<u16> = format!("\"{}\"", exe_path.display())
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -460,6 +467,87 @@ fn delete_run_value(value: &str) {
 
 fn remove_autostart() {
     delete_run_value(RUN_VALUE);
+    delete_run_value(RUN_VALUE_TRAY);
+}
+
+/// 用系统自带脚本宿主创建/删除 .lnk 快捷方式（桌面 + 开始菜单；都在当前用户目录，无需管理员）
+fn run_ps_script(body: &str) -> bool {
+    let ps = std::env::var("SystemRoot")
+        .ok()
+        .map(|r| PathBuf::from(r).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+    let p = env::temp_dir().join(format!("mathcraft-shortcut-{}.ps1", std::process::id()));
+    let mut bytes: Vec<u8> = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(body.as_bytes());
+    if fs::write(&p, &bytes).is_err() {
+        return false;
+    }
+    let ok = Command::new(ps)
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&p)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false);
+    let _ = fs::remove_file(&p);
+    ok
+}
+
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+fn create_shortcuts(dir: &Path) -> bool {
+    let tray = dir.join(TRAY_EXE);
+    let icon = dir.join("addon").join("images").join("mathcraft.ico");
+    let icon_loc = format!("{},0", icon.to_string_lossy());
+    let mut script = String::new();
+    script.push_str("$ws = New-Object -ComObject WScript.Shell\r\n");
+    script.push_str("$desktop = [Environment]::GetFolderPath('Desktop')\r\n");
+    script.push_str("$lnk = $ws.CreateShortcut((Join-Path $desktop 'MathCraft.lnk'))\r\n");
+    script.push_str(&format!("$lnk.TargetPath = {}\r\n", ps_quote(&tray.to_string_lossy())));
+    script.push_str("$lnk.Arguments = '--manage'\r\n");
+    script.push_str(&format!("$lnk.WorkingDirectory = {}\r\n", ps_quote(&dir.to_string_lossy())));
+    script.push_str(&format!("$lnk.IconLocation = {}\r\n", ps_quote(&icon_loc)));
+    script.push_str("$lnk.Description = 'MathCraft 公式编辑器（管理界面与后台托盘）'\r\n");
+    script.push_str("$lnk.Save()\r\n");
+    script.push_str("$prog = Join-Path ([Environment]::GetFolderPath('Programs')) 'MathCraft'\r\n");
+    script.push_str("New-Item -ItemType Directory -Force -Path $prog | Out-Null\r\n");
+    script.push_str("$lnk2 = $ws.CreateShortcut((Join-Path $prog 'MathCraft.lnk'))\r\n");
+    script.push_str(&format!("$lnk2.TargetPath = {}\r\n", ps_quote(&tray.to_string_lossy())));
+    script.push_str("$lnk2.Arguments = '--manage'\r\n");
+    script.push_str(&format!("$lnk2.WorkingDirectory = {}\r\n", ps_quote(&dir.to_string_lossy())));
+    script.push_str(&format!("$lnk2.IconLocation = {}\r\n", ps_quote(&icon_loc)));
+    script.push_str("$lnk2.Description = 'MathCraft 公式编辑器（管理界面与后台托盘）'\r\n");
+    script.push_str("$lnk2.Save()\r\n");
+    run_ps_script(&script)
+}
+
+fn remove_shortcuts() -> bool {
+    let mut script = String::new();
+    script.push_str("$desktop = [Environment]::GetFolderPath('Desktop')\r\n");
+    script.push_str("Remove-Item -LiteralPath (Join-Path $desktop 'MathCraft.lnk') -Force -ErrorAction SilentlyContinue\r\n");
+    script.push_str("$prog = Join-Path ([Environment]::GetFolderPath('Programs')) 'MathCraft'\r\n");
+    script.push_str("Remove-Item -LiteralPath $prog -Recurse -Force -ErrorAction SilentlyContinue\r\n");
+    run_ps_script(&script)
+}
+
+fn start_tray(dir: &Path) {
+    let tray = dir.join(TRAY_EXE);
+    if !tray.is_file() {
+        return;
+    }
+    let mut cmd = Command::new(&tray);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).current_dir(dir);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match cmd.spawn() {
+        Ok(_) => println!("已启动托盘程序：{}（桌面/开始菜单快捷方式与托盘可打开管理界面）", tray.display()),
+        Err(e) => println!("[提示] 托盘程序启动失败：{}（可双击桌面 MathCraft 快捷方式）", e),
+    }
 }
 
 /// 迁移旧版 FormulaPad：删掉旧开机自启项与旧安装目录（%LOCALAPPDATA%\FormulaPad）
@@ -538,7 +626,7 @@ fn install(silent: bool) {
             return;
         }
     }
-    println!("已释放 {} 个文件（公式引擎 WASM + 加载项界面 + 本地服务）", PAYLOAD.len());
+    println!("已释放 {} 个文件（公式引擎 WASM + 加载项界面 + 管理界面 + 本地服务 + 托盘 + CLI）", PAYLOAD.len());
 
     // 说明文件
     if let Err(e) = write_readme(&dir) {
@@ -594,6 +682,12 @@ fn install(silent: bool) {
     } else {
         println!("[警告] 注册开机自启失败（不影响本次使用；下次可手动运行服务 exe）");
     }
+    let tray = dir.join(TRAY_EXE);
+    if set_autostart_value(RUN_VALUE_TRAY, &tray) {
+        println!("已注册托盘自启：{}（HKCU Run）", tray.display());
+    } else {
+        println!("[提示] 托盘自启注册失败；仍可双击桌面/开始菜单 MathCraft 快捷方式");
+    }
     if set_ribbon_group_names() {
         println!("已开启 WPS 文字「显示功能区分组名」：MathCraft选项卡与内置选项卡高度一致（可在功能区右键改回）");
     } else {
@@ -617,6 +711,12 @@ fn install(silent: bool) {
     } else {
         println!("[警告] 本地服务未在 6 秒内就绪，请查看日志：{}", dir.join("service.log").display());
     }
+    if create_shortcuts(&dir) {
+        println!("已创建桌面与开始菜单快捷方式：MathCraft（指向托盘 --manage，打开管理界面）");
+    } else {
+        println!("[提示] 快捷方式创建失败；可手动运行 {} --manage", tray.display());
+    }
+    start_tray(&dir);
 
     let wps_n = wps_process_count();
     println!("\n------------- 安装完成，下一步 -------------");
@@ -634,6 +734,7 @@ fn install(silent: bool) {
     println!("3. 功能区出现【MathCraft】→ 点【插入/编辑公式】打开任务窗格；");
     println!("4. 在文档里【单击】公式图片即可载入编辑（双击无效，请用单击）；");
     println!("   改完点【确定】/Enter 原地替换，Ctrl+S 保存文档。");
+    println!("5. 桌面「MathCraft」快捷方式或托盘图标（双击）可打开管理界面：更新、诊断、设置与卸载。");
     println!("无窗口命令行（agent 用）：{}（--help 查看用法）", dir.join("mathcraft-cli.exe").display());
     println!("使用说明：{}", dir.join(README_NAME).display());
     println!("卸载：Windows「设置 → 应用 → 已安装的应用」→ MathCraft 公式编辑器；");
@@ -647,8 +748,12 @@ fn uninstall(silent: bool) {
     println!("======================================================");
     stop_service();
     remove_autostart();
+    let sc_ok = remove_shortcuts();
     remove_publish_entry();
     unregister_uninstall_entry();
+    if sc_ok {
+        println!("已删除桌面与开始菜单快捷方式。");
+    }
     let dir = install_dir();
     let cur = env::current_exe().ok();
     if cur.is_none() || fs::canonicalize(&dir).is_err() {

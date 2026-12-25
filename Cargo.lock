@@ -338,7 +338,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mathcraft-cli"
-version = "1.4.5"
+version = "1.5.0"
 dependencies = [
  "base64 0.22.1",
  "eqx",
@@ -348,15 +348,22 @@ dependencies = [
 
 [[package]]
 name = "mathcraft-installer"
-version = "1.4.5"
+version = "1.5.0"
 
 [[package]]
 name = "mathcraft-service"
-version = "1.4.5"
+version = "1.5.0"
 dependencies = [
  "serde_json",
  "ureq",
  "winreg",
+]
+
+[[package]]
+name = "mathcraft-tray"
+version = "1.5.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

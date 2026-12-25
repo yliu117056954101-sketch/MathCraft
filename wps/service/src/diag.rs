@@ -53,6 +53,11 @@ fn log_diag(base: &Path, msg: &str) {
     }
 }
 
+/// 供其他模块写一条 [diag] 日志
+pub fn log_diag_line(msg: &str) {
+    log_diag(&base(), msg);
+}
+
 #[derive(Clone, Debug)]
 pub struct ProcInfo {
     pub pid: u32,
