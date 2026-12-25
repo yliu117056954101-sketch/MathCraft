@@ -13,8 +13,8 @@
 use std::fs;
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static GOOD: AtomicU8 = AtomicU8::new(u8::MAX);
 
@@ -69,9 +69,47 @@ fn fmt_ureq_err(e: &ureq::Error) -> String {
     }
 }
 
-fn map_status_error(status: u16) -> String {
+/// 最近一次 403/429 限流响应里的恢复时间（Unix 秒；0=未知），供 /update/status 的 rateLimitReset 显示
+static RATE_RESET: AtomicI64 = AtomicI64::new(0);
+
+pub fn last_rate_limit_reset() -> i64 {
+    RATE_RESET.load(Ordering::Relaxed)
+}
+
+fn now_secs_net() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 非 2xx 状态转中文错误：403/429 尽量从 `X-RateLimit-Reset` / `Retry-After` 读出恢复时间。
+fn map_status_error(status: u16, headers: &ureq::http::HeaderMap) -> String {
     if status == 403 || status == 429 {
-        format!("更新服务器返回 HTTP {}（GitHub API 可能限流，请稍后再试）", status)
+        let now = now_secs_net();
+        let mut reset = headers
+            .get("x-ratelimit-reset")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(0);
+        if reset == 0 {
+            if let Some(secs) = headers
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<i64>().ok())
+            {
+                if secs > 0 {
+                    reset = now + secs;
+                }
+            }
+        }
+        RATE_RESET.store(reset, Ordering::Relaxed);
+        if reset > now {
+            format!("更新服务器返回 HTTP {}（GitHub API 限流，约 {} 秒后恢复）", status, reset - now)
+        } else {
+            format!("更新服务器返回 HTTP {}（GitHub API 可能限流，请稍后再试）", status)
+        }
     } else {
         format!("网络请求失败（HTTP {}）", status)
     }
@@ -266,13 +304,30 @@ pub fn get_text(url: &str, timeout: Duration, log: &dyn Fn(&str)) -> Result<Stri
             .map_err(|e| AttemptErr::Transport(fmt_ureq_err(&e)))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            return Err(AttemptErr::Final(map_status_error(status)));
+            return Err(AttemptErr::Final(map_status_error(status, resp.headers())));
         }
         resp.body_mut()
             .with_config()
             .limit(MAX_TEXT_BYTES)
             .read_to_string()
             .map_err(|e| AttemptErr::Transport(fmt_ureq_err(&e)))
+    })
+}
+
+/// GET 一个会重定向的网页地址并返回跟随重定向后的最终 URL（用于 GitHub `/releases/latest` 网页跳转兜底：
+/// 302 → `/releases/tag/vX.Y.Z`，不消耗 GitHub API 的 60 次/小时/每 IP 限额）。
+pub fn resolve_final_url(url: &str, timeout: Duration, log: &dyn Fn(&str)) -> Result<String, String> {
+    with_fallback("检查更新服务器连接", timeout, log, |agent| {
+        let resp = agent
+            .get(url)
+            .call()
+            .map_err(|e| AttemptErr::Transport(fmt_ureq_err(&e)))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(AttemptErr::Final(map_status_error(status, resp.headers())));
+        }
+        use ureq::ResponseExt;
+        Ok(resp.get_uri().to_string())
     })
 }
 
@@ -296,7 +351,7 @@ pub fn download_progress(
             .map_err(|e| AttemptErr::Transport(fmt_ureq_err(&e)))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            return Err(AttemptErr::Final(map_status_error(status)));
+            return Err(AttemptErr::Final(map_status_error(status, resp.headers())));
         }
         let total = resp.body().content_length();
         let mut reader = resp.body_mut().with_config().limit(MAX_DOWNLOAD_BYTES).reader();
@@ -350,6 +405,8 @@ mod tests {
                 };
                 let extra = if code == 302 {
                     format!("Location: http://127.0.0.1:{}/ok\r\n", port)
+                } else if code == 403 {
+                    format!("X-RateLimit-Reset: {}\r\nX-RateLimit-Remaining: 0\r\n", now_secs_net() + 120)
                 } else {
                     String::new()
                 };
@@ -415,6 +472,13 @@ mod tests {
         );
         let e = get_text(&format!("{}/forbid", base), Duration::from_secs(5), &nolog).unwrap_err();
         assert!(e.contains("403") && e.contains("限流"), "{}", e);
+        // 403 带 X-RateLimit-Reset：消息含约 N 秒后恢复，且 last_rate_limit_reset 记录恢复时间
+        assert!(e.contains("秒后恢复"), "{}", e);
+        let reset = last_rate_limit_reset();
+        assert!(reset > now_secs_net() && reset <= now_secs_net() + 130, "reset={}", reset);
+        // 跟随重定向后的最终 URL（GitHub 网页 releases/latest 兜底）
+        let final_url = resolve_final_url(&format!("{}/redir", base), Duration::from_secs(5), &nolog).unwrap();
+        assert!(final_url.ends_with("/ok"), "{}", final_url);
         let e = get_text(&format!("{}/missing", base), Duration::from_secs(5), &nolog).unwrap_err();
         assert!(e.contains("404"), "{}", e);
 

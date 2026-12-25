@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.5.11";
+const VERSION: &str = "1.5.12";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -1602,9 +1602,19 @@ fn cmd_doctor(a: &Args) -> Result<Value, String> {
                 };
                 if st == "error" {
                     let msg = u.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                    let kind = u.get("errorKind").and_then(|v| v.as_str()).unwrap_or("");
+                    let reset = u.get("rateLimitReset").and_then(|v| v.as_i64()).unwrap_or(0);
                     lines.push(format!("    错误信息：{}", msg));
-                    let _ = setup;
-                    upd_problem = Some("更新失败（可按提示手动运行 updates 里的 Setup 安装包 --silent）".to_string());
+                    if reset > cli_now() {
+                        lines.push(format!("    限流预计恢复时间：{}（约 {} 秒后）", fmt_ts(reset), reset - cli_now()));
+                    }
+                    upd_problem = Some(match kind {
+                        "check" => "检查更新失败（GitHub API 限流或网络不通；不代表已是最新版本，稍后重试即可，不影响已安装版本）".to_string(),
+                        "download" => "下载更新失败（不影响已安装版本；可稍后重试下载）".to_string(),
+                        "install" => "更新安装失败（可按提示手动运行 updates 里的 Setup 安装包 --silent）".to_string(),
+                        "config" => "更新设置保存失败（请重试或检查 update.json 权限）".to_string(),
+                        _ => "更新出错（请查看错误信息后重试；不影响已安装版本）".to_string(),
+                    });
                 } else if st == "installing" && age >= 25 {
                     lines.push(format!(
                         "    注意：更新停在「正在安装」已 {}，安装器可能已退出（可先看 %LOCALAPPDATA%\\MathCraft\\updates\\install.log）；请手动运行 {} --silent，或重新运行 updates 里的安装包",

@@ -119,6 +119,20 @@
     txt.textContent = text;
   }
 
+  function fmtClock(secs) {
+    if (!secs) return "";
+    const dt = new Date(secs * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return pad(dt.getHours()) + ":" + pad(dt.getMinutes()) + ":" + pad(dt.getSeconds());
+  }
+
+  function errKindLabel(kind) {
+    if (kind === "check") return "检查失败";
+    if (kind === "download") return "下载失败";
+    if (kind === "install") return "安装失败";
+    return "出错";
+  }
+
   function renderUpdate(d) {
     state.data = d;
     $("offlineBar").hidden = true;
@@ -131,25 +145,41 @@
       $("metaVer").textContent = d.current;
       document.title = "MathCraft 管理 · v" + d.current;
     }
+    const errKind = d.errorKind || "";
+    const checkFailed = d.status === "error" && errKind === "check";
     $("upCur").textContent = d.current ? "v" + d.current : "—";
     const latestOk = d.latest && (d.hasUpdate || d.latest === d.current);
-    $("upLatest").textContent = latestOk ? "v" + d.latest : "—";
+    if (checkFailed && d.latest) {
+      // 检查失败时 latest 是上次成功检查的缓存，明确标注，避免误以为最新
+      $("upLatest").textContent = "v" + d.latest + "（缓存）";
+    } else {
+      $("upLatest").textContent = latestOk ? "v" + d.latest : "—";
+    }
     const stMap = {
       idle: "空闲", checking: "正在检查…", downloading: "正在下载…",
       downloaded: "已下载", installing: "正在安装…", error: "出错",
     };
-    let stateTxt = stMap[d.status] || d.status || "空闲";
+    let stateTxt = d.status === "error" ? errKindLabel(errKind) : (stMap[d.status] || d.status || "空闲");
     if (d.downloaded) stateTxt += " · 已校验";
     if (d.skipped) stateTxt += " · 已跳过";
     if (d.pendingInstall) stateTxt += " · 等待退出 WPS 后安装";
     $("upState").textContent = stateTxt;
 
     let msg = d.message || "";
-    if (!msg) msg = d.hasUpdate ? "发现新版本 v" + d.latest : "已是最新版本";
+    if (!msg) msg = d.hasUpdate ? "发现新版本 v" + d.latest : (checkFailed ? "检查更新失败，请稍后重试" : "已是最新版本");
+    if (d.status === "error" && d.rateLimitReset && Number(d.rateLimitReset) * 1000 > Date.now()) {
+      msg += "（预计 " + fmtClock(d.rateLimitReset) + " 恢复）";
+    }
     $("upMsg").textContent = msg;
     renderProgress(d);
 
-    if (d.hasUpdate && !d.skipped) {
+    if (checkFailed) {
+      const when = d.lastCheckedAt ? fmtClock(d.lastCheckedAt) : "";
+      $("upHeadState").textContent = when
+        ? ("检查失败 · 上次成功 " + when + (d.latest ? "，最新 v" + d.latest + "（缓存）" : ""))
+        : ("检查失败 · " + (d.latest ? "最新 v" + d.latest + " 为缓存，未能确认" : "未能确认最新版本"));
+      $("upHeadState").style.color = "var(--danger)";
+    } else if (d.hasUpdate && !d.skipped) {
       $("upHeadState").textContent = "发现新版本 v" + d.latest;
       $("upHeadState").style.color = "var(--accent)";
     } else if (d.hasUpdate && d.skipped) {
@@ -169,12 +199,12 @@
     const working = d.status === "checking" || d.status === "downloading" || d.status === "installing";
     const dis = !!state.busy || working;
     $("upCheck").disabled = dis;
-    $("upDownload").disabled = dis || !d.hasUpdate || !!d.downloaded || !!d.skipped;
-    $("upInstall").disabled = dis || !d.downloaded || d.status === "installing";
+    $("upDownload").disabled = dis || !d.hasUpdate || !!d.downloaded || !!d.skipped || checkFailed;
+    $("upInstall").disabled = dis || !d.downloaded || d.status === "installing" || checkFailed;
     $("upSkip").hidden = !d.hasUpdate || !!d.skipped;
     $("upUnskip").hidden = !d.hasUpdate || !d.skipped;
-    $("upSkip").disabled = dis;
-    $("upUnskip").disabled = dis;
+    $("upSkip").disabled = dis || checkFailed;
+    $("upUnskip").disabled = dis || checkFailed;
     ["upAutoCheck", "upAutoDownload", "upAutoInstall", "optBaseline"].forEach((id) => {
       if ($(id)) $(id).disabled = dis;
     });
@@ -184,7 +214,10 @@
     const tip = $("upTip");
     if (d.pendingInstall) tip.textContent = "已计划更新：请保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后自动安装；若退出后未自动开始（例如仍有残留进程），可直接再点「立即更新」。";
     else if (d.status === "installing") tip.textContent = "正在安装更新，请稍候；完成后请重新打开 WPS 与管理界面。";
-    else if (d.status === "error") tip.textContent = "上次更新未完成：请按上方提示手动运行 updates 文件夹里的安装包（--silent 或双击），完成后重开管理界面；也可再点「立即更新」重试。";
+    else if (d.status === "error" && errKind === "install") tip.textContent = "上次更新未完成：请按上方提示手动运行 updates 文件夹里的安装包（--silent 或双击），完成后重开管理界面；也可再点「立即更新」重试。";
+    else if (d.status === "error" && errKind === "download") tip.textContent = "下载更新失败：请检查网络/代理后重试「下载更新」；不影响已安装版本与文档。";
+    else if (d.status === "error" && errKind === "check") tip.textContent = "检查更新失败（GitHub API 限流或网络不通时会出现）：不代表已是最新版本，请稍后重试「立即检查」；不影响已安装版本与文档。";
+    else if (d.status === "error") tip.textContent = "操作失败：请查看上方提示后重试；不影响已安装版本与文档。";
     else if (d.downloaded && d.hasUpdate) tip.textContent = "更新包已下载并通过 SHA-256 校验。点「立即更新」：若 WPS 正在运行会记下计划，完全退出 WPS 后自动安装。";
     else if (d.wpsRunning && d.hasUpdate) tip.textContent = "检测到 WPS 正在运行：安装更新需先保存文档并完全退出 WPS（不会强制关闭 WPS）。";
     else tip.textContent = "提示：安装更新需先保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后会自动完成。";

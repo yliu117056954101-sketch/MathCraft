@@ -35,6 +35,10 @@ struct Runtime {
     status_at: i64,
     /// 当前安装器进程 pid（成功接管服务的新安装器会结束本进程；本进程仍活着且子进程已退出即失败）
     installer_pid: Option<u32>,
+    /// 最近一次 error 的类型：check / download / install / config（空=非错误）
+    error_kind: String,
+    /// 最近一次 403/429 限流的恢复时间（Unix 秒；0=未知）
+    rate_limit_reset: i64,
     latest: String,
     release_url: String,
     setup_name: String,
@@ -176,6 +180,23 @@ fn set_status(status: &str, message: &str) {
         if status != "installing" {
             r.installer_pid = None;
         }
+        if status != "error" {
+            r.error_kind.clear();
+            r.rate_limit_reset = 0;
+        }
+    }
+}
+
+/// 置为错误状态并记录错误类型（check / download / install / config），供面板区分提示文案：
+/// 检查失败（如 403 限流）只是没拿到最新版本信息，不应提示「上次更新未完成，请手动运行安装包」。
+fn set_error(kind: &str, message: &str) {
+    if let Ok(mut r) = rt().lock() {
+        r.status = "error".to_string();
+        r.message = message.to_string();
+        r.status_at = now_secs();
+        r.installer_pid = None;
+        r.error_kind = kind.to_string();
+        r.rate_limit_reset = if kind == "check" { crate::net::last_rate_limit_reset() } else { 0 };
     }
 }
 
@@ -263,7 +284,132 @@ struct ReleaseInfo {
     release_url: String,
 }
 
+/// 清理从 403/429 兜底后残留的限流恢复时间（拿到版本信息即不再提示限流）。
+fn clear_rate_reset() {
+    if let Ok(mut r) = rt().lock() {
+        r.rate_limit_reset = 0;
+    }
+}
+
+/// 网页兜底：`https://github.com/<repo>/releases/latest` 302 → `/releases/tag/vX.Y.Z`（不耗 API 限额）。
+fn parse_tag_from_release_url(url: &str) -> Option<String> {
+    let p = url.find("/releases/tag/")?;
+    let tail = &url[p + "/releases/tag/".len()..];
+    let tag: String = tail
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect();
+    let tag = tag.trim().trim_start_matches(['v', 'V']).to_string();
+    if parse_ver(&tag).is_some() { Some(tag) } else { None }
+}
+
+/// Atom 兜底：`https://github.com/<repo>/releases.atom` 第一个 <entry> 的链接/id 里的 tag。
+fn parse_atom_latest(xml: &str) -> Option<String> {
+    let start = xml.find("<entry")?;
+    let rest = &xml[start..];
+    let end = rest.find("</entry>").unwrap_or(rest.len());
+    let entry = &rest[..end];
+    if let Some(p) = entry.find("releases/tag/") {
+        let tail = &entry[p + "releases/tag/".len()..];
+        let tag: String = tail
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+            .collect();
+        let tag = tag.trim().trim_start_matches(['v', 'V']).to_string();
+        if parse_ver(&tag).is_some() {
+            return Some(tag);
+        }
+    }
+    // <id>tag:github.com,2008:Repository/123456/v1.5.11</id>
+    if let Some(p) = entry.find("<id>") {
+        let tail = &entry[p + 4..];
+        if let Some(e) = tail.find("</id>") {
+            let id = &tail[..e];
+            if let Some(pos) = id.rfind('/') {
+                let tag = id[pos + 1..].trim().trim_start_matches(['v', 'V']).to_string();
+                if parse_ver(&tag).is_some() {
+                    return Some(tag);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 没有 API 资产信息时按 GitHub Release 固定下载地址拼出安装包/SHA256SUMS（校验仍走 SHA256SUMS.txt）。
+fn release_info_from_tag(tag: &str) -> ReleaseInfo {
+    let base = format!("https://github.com/{}/releases", REPO);
+    ReleaseInfo {
+        tag: tag.to_string(),
+        setup_name: installer_name(tag),
+        setup_url: format!("{}/download/v{}/{}", base, tag, installer_name(tag)),
+        sums_url: format!("{}/download/v{}/SHA256SUMS.txt", base, tag),
+        digest: String::new(),
+        release_url: format!("{}/tag/v{}", base, tag),
+    }
+}
+
+fn fetch_release_web() -> Result<ReleaseInfo, String> {
+    let url = format!("https://github.com/{}/releases/latest", REPO);
+    let base = base();
+    let final_url = crate::net::resolve_final_url(
+        &url,
+        Duration::from_secs(20),
+        &|m| log(&base, m),
+    )?;
+    let tag = parse_tag_from_release_url(&final_url)
+        .ok_or_else(|| format!("网页兜底未得到版本号（{}）", final_url))?;
+    Ok(release_info_from_tag(&tag))
+}
+
+fn fetch_release_atom() -> Result<ReleaseInfo, String> {
+    let url = format!("https://github.com/{}/releases.atom", REPO);
+    let xml = fetch_text(&url, 20)?;
+    let tag = parse_atom_latest(&xml).ok_or_else(|| "Atom 源里未找到版本号".to_string())?;
+    Ok(release_info_from_tag(&tag))
+}
+
 fn fetch_release() -> Result<ReleaseInfo, String> {
+    match fetch_release_api() {
+        Ok(info) => Ok(info),
+        Err(api_err) => {
+            // 仅默认 API 地址启用兜底；用 MATHCRAFT_UPDATE_API 指到自建镜像/测试服务器时尊重其结果
+            let custom = std::env::var("MATHCRAFT_UPDATE_API")
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            if custom {
+                return Err(api_err);
+            }
+            let base = base();
+            log(&base, &format!("GitHub API 检查失败（{}）；尝试网页/Atom 兜底…", api_err));
+            match fetch_release_web() {
+                Ok(info) => {
+                    log(&base, &format!("网页跳转兜底成功：最新 v{}", info.tag));
+                    clear_rate_reset();
+                    return Ok(info);
+                }
+                Err(web_err) => {
+                    log(&base, &format!("网页跳转兜底失败：{}；尝试 releases.atom…", web_err));
+                    match fetch_release_atom() {
+                        Ok(info) => {
+                            log(&base, &format!("releases.atom 兜底成功：最新 v{}", info.tag));
+                            clear_rate_reset();
+                            return Ok(info);
+                        }
+                        Err(atom_err) => {
+                            return Err(format!(
+                                "{}；网页兜底：{}；Atom 兜底：{}",
+                                api_err, web_err, atom_err
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn fetch_release_api() -> Result<ReleaseInfo, String> {
     let txt = fetch_text(&api_url(), 25)?;
     let v: Value = serde_json::from_str(&txt).map_err(|e| format!("解析更新信息失败：{}", e))?;
     let tag = v
@@ -625,7 +771,7 @@ fn do_check(base: &Path) -> Result<(), String> {
     let res = check_inner(base);
     ACTING.store(false, Ordering::SeqCst);
     if let Err(e) = &res {
-        set_status("error", e);
+        set_error("check", e);
         log(base, &format!("检查更新失败：{}", e));
     }
     res
@@ -638,7 +784,7 @@ fn do_download(base: &Path) -> Result<(), String> {
     let res = download_inner(base);
     ACTING.store(false, Ordering::SeqCst);
     if let Err(e) = &res {
-        set_status("error", e);
+        set_error("download", e);
         log(base, &format!("下载更新失败：{}", e));
     }
     res
@@ -745,7 +891,7 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
                             ilog_p.display(),
                             raw3.display()
                         );
-                        set_status("error", &msg);
+                        set_error("install", &msg);
                     }
                     break;
                 }
@@ -755,8 +901,8 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
                         if still_installing {
                             let setup = installer_path(&b3, &v3).display().to_string();
                             log(&b3, &format!("安装器 pid={} 超过 45 秒仍未完成，状态置为 error", pid));
-                            set_status(
-                                "error",
+                            set_error(
+                                "install",
                                 &format!(
                                     "安装超时：安装器（pid={}）已运行 45 秒仍未接管服务/完成安装。请保存文档后手动运行 \"{}\" --silent，并查看 {}。",
                                     pid,
@@ -826,7 +972,7 @@ fn do_install(base: &Path) -> Result<(), String> {
         match spawn_installer(&b, &ver) {
             Ok(pid) => log(&b2, &format!("已启动安装器 pid={} exe={}", pid, installer_path(&b2, &ver).display())),
             Err(e) => {
-                set_status("error", &e);
+                set_error("install", &e);
                 log(&b2, &format!("{}", e));
             }
         }
@@ -880,6 +1026,8 @@ fn status_json() -> String {
         "status": status,
         "statusAt": r.status_at,
         "installerPid": r.installer_pid,
+        "errorKind": r.error_kind,
+        "rateLimitReset": r.rate_limit_reset,
         "message": r.message,
         "downloadBytes": dl_done,
         "downloadTotal": dl_total,
@@ -1022,7 +1170,7 @@ pub fn init(base_dir: PathBuf) {
                         match spawn_installer(&b, &v2) {
                             Ok(pid) => log(&b, &format!("已启动安装器 pid={}", pid)),
                             Err(e) => {
-                                set_status("error", &e);
+                                set_error("install", &e);
                                 log(&b, &format!("{}", e));
                             }
                         }
@@ -1050,7 +1198,7 @@ pub fn handle(method: &str, path: &str, body: &str) -> Option<(u16, String)> {
         ("GET", "/update/status") => Some((200, status_json())),
         ("POST", "/update/config") => {
             if let Err(e) = apply_config(&base, body) {
-                set_status("error", &e);
+                set_error("config", &e);
                 return Some((200, status_json()));
             }
             Some((200, status_json()))
@@ -1058,7 +1206,7 @@ pub fn handle(method: &str, path: &str, body: &str) -> Option<(u16, String)> {
         ("POST", "/update/check") => {
             if let Err(e) = do_check(&base) {
                 if !e.contains("正在检查或下载中") {
-                    set_status("error", &e);
+                    set_error("check", &e);
                 }
             }
             Some((200, status_json()))
@@ -1066,14 +1214,14 @@ pub fn handle(method: &str, path: &str, body: &str) -> Option<(u16, String)> {
         ("POST", "/update/download") => {
             if let Err(e) = do_download(&base) {
                 if !e.contains("正在检查或下载中") {
-                    set_status("error", &e);
+                    set_error("download", &e);
                 }
             }
             Some((200, status_json()))
         }
         ("POST", "/update/install") => {
             if let Err(e) = do_install(&base) {
-                set_status("error", &e);
+                set_error("install", &e);
             }
             Some((200, status_json()))
         }
@@ -1126,5 +1274,38 @@ mod tests {
             "2222222222222222222222222222222222222222222222222222222222222222"
         );
         assert!(parse_sums(t, "nope.exe").is_none());
+    }
+
+    #[test]
+    #[ignore]
+    fn real_network_fallback_reaches_github() {
+        // 手动验证：cargo test -p mathcraft-service -- --ignored real_network_fallback_reaches_github
+        let web = fetch_release_web().expect("网页跳转兜底");
+        assert!(web.tag.starts_with("1."), "web tag={}", web.tag);
+        assert!(web.setup_url.contains("/releases/download/v"));
+        let atom = fetch_release_atom().expect("releases.atom 兜底");
+        assert!(atom.tag.starts_with("1."), "atom tag={}", atom.tag);
+        eprintln!("web={} atom={}", web.tag, atom.tag);
+    }
+
+    #[test]
+    fn parse_web_and_atom_fallback_tags() {
+        assert_eq!(
+            parse_tag_from_release_url("https://github.com/x/MathCraft/releases/tag/v1.5.11").as_deref(),
+            Some("1.5.11")
+        );
+        assert_eq!(parse_tag_from_release_url("https://github.com/x/MathCraft/releases").as_deref(), None);
+        let atom = r#"<?xml version="1.0"?><feed><entry><id>tag:github.com,2008:Repository/1/v1.5.12</id><link rel="alternate" type="text/html" href="https://github.com/x/MathCraft/releases/tag/v1.5.12"/><updated>2026-12-25T14:53:03Z</updated></entry></feed>"#;
+        assert_eq!(parse_atom_latest(atom).as_deref(), Some("1.5.12"));
+        // 只有 id 没有 href 也能解析
+        let atom2 = r#"<feed><entry><id>tag:github.com,2008:Repository/1/v1.5.13</id></entry></feed>"#;
+        assert_eq!(parse_atom_latest(atom2).as_deref(), Some("1.5.13"));
+        assert_eq!(parse_atom_latest("<feed></feed>"), None);
+        let info = release_info_from_tag("1.5.11");
+        assert_eq!(info.setup_name, "MathCraft-Setup-1.5.11.exe");
+        assert!(info.setup_url.ends_with("/releases/download/v1.5.11/MathCraft-Setup-1.5.11.exe"));
+        assert!(info.sums_url.ends_with("/releases/download/v1.5.11/SHA256SUMS.txt"));
+        assert!(info.release_url.ends_with("/releases/tag/v1.5.11"));
+        assert!(info.digest.is_empty());
     }
 }

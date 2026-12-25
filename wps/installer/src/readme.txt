@@ -1,5 +1,16 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.5.11 · Windows 64 位 · 离线安装包
+版本 1.5.12 · Windows 64 位 · 离线安装包
+
+1.5.12 更新要点（检查更新遇 GitHub API 403 限流的兜底与显示修正）
+  · 非 API 兜底：API 限流/失败时自动改走 ① 网页 releases/latest 302 跳转（读 /releases/tag/vX 得版本）
+    ② releases.atom 首页 entry；成功后照常显示「发现新版本」，资产按固定 Release URL 拼接，校验仍走 SHA256SUMS.txt。
+  · 403 消息读取 X-RateLimit-Reset：显示「约 N 秒后恢复」；/update/status 新增 errorKind（check/download/install/config）
+    与 rateLimitReset。
+  · 管理页/任务窗格：检查失败不再显示「已是最新版本」——标题「检查失败 · 上次成功 HH:MM:SS，最新 vX（缓存）」、
+    最新版本标（缓存）、状态「检查失败」、消息附「预计 HH:MM:SS 恢复」；只有 errorKind=install 才提示
+    「上次更新未完成…手动运行 updates 安装包」，check/download 分别提示稍后重试/重试下载；检查失败或无新版本时
+    明确禁用下载/更新/跳过，禁用主按钮改为灰色。
+  · doctor【更新状态】按 errorKind 区分提示（检查失败不再提示手动装），并显示限流预计恢复时间。
 
 1.5.11 更新要点（空版本：仅版本号 +1，用于验证在线更新链路）
   · 本版无功能改动（与 1.5.10 相同，仅版本号 1.5.10→1.5.11），用于另一台电脑从 1.5.10 走一遍在线更新：
@@ -408,8 +419,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.5.11 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.11。
+  update --skip 1.5.12 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.12。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

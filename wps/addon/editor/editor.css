@@ -143,7 +143,7 @@ button.primary {
   box-shadow: 0 1px 2px rgba(22, 99, 218, 0.35);
 }
 button.primary:hover { background: linear-gradient(180deg, #3384ff, #1663da); border-color: #135bc7; }
-button.primary:disabled { background: #b9cdf3; border-color: #b9cdf3; color: #fff; opacity: 0.85; }
+button.primary:disabled { background: #c5c9d2; border-color: #c5c9d2; color: #fff; opacity: 1; cursor: not-allowed; }
 button.ghost { border-color: transparent; background: transparent; color: var(--muted); }
 button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #33405a; }
 
