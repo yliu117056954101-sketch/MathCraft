@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.5.1";
+const VERSION: &str = "1.5.2";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -986,7 +986,7 @@ fn build_run_xml(rid: &str, docpr_id: u64, r: &Rendered, alt: &str) -> String {
 <wp:docPr id=\"{id}\" name=\"MathCraft Formula {id}\" descr=\"{alt}\" title=\"{alt}\"/>\
 <wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>\
 <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
-<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"formula.png\"/>\
+<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"formula.png\" descr=\"{alt}\" title=\"{alt}\"/>\
 <pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
 <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
 <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
@@ -2255,5 +2255,27 @@ mod tests {
         assert_eq!(st2.formula_fixed, 0);
         assert_eq!(st2.text_runs_cleaned, 0);
         assert_eq!(st2.paragraph_marks_cleaned, 0);
+    }
+
+    #[test]
+    fn build_run_writes_alt_to_docpr_and_cnvpr() {
+        // 与 WPS 编辑器插入的 drawing 一致：wp:docPr 与 pic:cNvPr 的 descr/title 四处都要有同一份 alt
+        let r = Rendered {
+            png: vec![],
+            width_px: 340,
+            height_px: 299,
+            width_pt: 14.17,
+            height_pt: 12.46,
+            below_pt: 3.5,
+            pos_half_pt: -6,
+        };
+        let alt = encode_alt("C_1", 12, false);
+        let run = build_run_xml("rId9", 7, &r, &alt);
+        assert!(alt.starts_with("formula:v1:"));
+        assert!(run.contains(&format!("<wp:docPr id=\"7\" name=\"MathCraft Formula 7\" descr=\"{alt}\" title=\"{alt}\"/>")));
+        assert!(run.contains(&format!("<pic:cNvPr id=\"0\" name=\"formula.png\" descr=\"{alt}\" title=\"{alt}\"/>")));
+        assert_eq!(run.matches(&format!("descr=\"{alt}\"")).count(), 2);
+        assert_eq!(run.matches(&format!("title=\"{alt}\"")).count(), 2);
+        assert!(run.contains(r#"<w:rPr><w:position w:val="-6"/></w:rPr>"#));
     }
 }
