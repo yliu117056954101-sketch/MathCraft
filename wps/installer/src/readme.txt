@@ -1,5 +1,11 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.3.2 · Windows 64 位 · 离线安装包
+版本 1.3.3 · Windows 64 位 · 离线安装包
+
+1.3.3 更新要点
+  · 新增系统卸载入口：Windows「设置 → 应用 → 已安装的应用」中出现「MathCraft 公式编辑器」，
+    可直接点卸载（当前用户级，无需管理员）；卸载会停服务、删开机自启、清 publish.xml 条目、删安装目录
+  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.3.3.exe --uninstall 仍可用
+  · 升级安装时自动清理安装目录里旧版本安装器副本（MathCraft-Setup-1.x.exe），不再越攒越多
 
 1.3.2 更新要点
   · 修复同一 WPS 窗口开多个文档标签时「任务窗格跟着当前文档、点确定却写进另一个文档」：
@@ -31,7 +37,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.3.2.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.3.3.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -55,7 +61,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.3.2.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.3.3.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -104,10 +110,14 @@ MathCraft 公式编辑器 · WPS 文字加载项
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 四、卸载
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-· 运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd（或
-  「MathCraft-Setup-1.3.2.exe --uninstall」）。
-· 卸载会：停止本地服务、删除开机自启项、从 publish.xml 移除 MathCraftWps、
-  删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
+方式一（推荐）：Windows「设置 → 应用 → 已安装的应用」里找到「MathCraft 公式编辑器」→ 卸载。
+  也可以在「控制面板 → 程序和功能」里找到它（当前用户安装，无需管理员）。
+方式二：运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd。
+方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.3.3.exe --uninstall
+  （加 --silent 可静默卸载）。
+· 卸载会：停止本地服务（8799）、删除开机自启项、从 publish.xml 移除 MathCraftWps、
+  注销系统卸载入口、删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
+  卸载后 WPS 下次打开不再加载 MathCraft，文档里已插入的公式图片保持不变。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 五、无窗口命令行 mathcraft-cli（给 agent / 自动化用）

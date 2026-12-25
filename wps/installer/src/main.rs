@@ -1,7 +1,7 @@
 //! MathCraft 离线安装/卸载器（单文件 exe，内嵌加载项与本地服务）
 //! 安装：把文件解到 %LOCALAPPDATA%\MathCraft，写 publish.xml、注册 HKCU 开机自启并启动本地服务；
 //! 并自动迁移旧版 FormulaPad（清理旧入口、旧自启项与旧目录）。
-//! 卸载：MathCraft-Setup-1.3.2.exe --uninstall
+//! 卸载：MathCraft-Setup-1.3.3.exe --uninstall（或 Windows 设置→应用→已安装的应用）
 #![windows_subsystem = "console"]
 
 mod payload_files;
@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const APP_NAME: &str = "MathCraft";
-const VERSION: &str = "1.3.2";
+const VERSION: &str = "1.3.3";
 const SERVICE_EXE: &str = "mathcraft-service.exe";
-const SETUP_EXE: &str = "MathCraft-Setup-1.3.2.exe";
+const SETUP_EXE: &str = "MathCraft-Setup-1.3.3.exe";
 const UNINSTALL_CMD: &str = "卸载MathCraft.cmd";
 const README_NAME: &str = "使用说明.txt";
 const PORT: u16 = 8799;
@@ -32,6 +32,7 @@ const LEGACY_SERVICE_EXE: &str = "formulapad-service.exe";
 const LEGACY_RUN_VALUE: &str = "FormulaPadService";
 const RIBBON_UI_KEY: &str = r"Software\Kingsoft\Office\6.0\wps\wpsongmani";
 const RIBBON_UI_VALUE: &str = "ShowRibbonGroupNames";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MathCraft";
 const PUBLISH_ENTRY: &str =
     "  <jspluginonline name=\"MathCraftWps\" type=\"wps\" url=\"http://127.0.0.1:8799/\" debug=\"\" enable=\"enable_dev\" install=\"null\"/>";
 const README: &str = include_str!("readme.txt");
@@ -66,12 +67,14 @@ extern "system" {
         cb_data: u32,
     ) -> i32;
     fn RegDeleteValueW(hkey: isize, value_name: *const u16) -> i32;
+    fn RegDeleteTreeW(hkey: isize, sub_key: *const u16) -> i32;
     fn RegCloseKey(hkey: isize) -> i32;
 }
 
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
 const KEY_SET_VALUE: u32 = 0x0002;
 const REG_SZ: u32 = 1;
+const REG_DWORD: u32 = 4;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -316,6 +319,120 @@ fn set_autostart(svc_path: &Path) -> bool {
     rc2 == 0
 }
 
+/// 写字符串值到 HKCU 下指定键（不存在会创建）；供卸载入口登记用
+fn reg_set_str(subkey: &str, name: &str, val: &str) -> bool {
+    let sub = wide(subkey);
+    let mut hkey: isize = 0;
+    let rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_SET_VALUE,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != 0 {
+        return false;
+    }
+    let nm = wide(name);
+    let data: Vec<u16> = val.encode_utf16().chain(std::iter::once(0)).collect();
+    let rc2 = unsafe {
+        RegSetValueExW(
+            hkey,
+            nm.as_ptr(),
+            0,
+            REG_SZ,
+            data.as_ptr() as *const u8,
+            (data.len() * 2) as u32,
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    rc2 == 0
+}
+
+fn reg_set_dword(subkey: &str, name: &str, val: u32) -> bool {
+    let sub = wide(subkey);
+    let mut hkey: isize = 0;
+    let rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_SET_VALUE,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != 0 {
+        return false;
+    }
+    let nm = wide(name);
+    let bytes = val.to_le_bytes();
+    let rc2 = unsafe {
+        RegSetValueExW(
+            hkey,
+            nm.as_ptr(),
+            0,
+            REG_DWORD,
+            bytes.as_ptr(),
+            bytes.len() as u32,
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    rc2 == 0
+}
+
+/// 在 Windows「设置 → 应用 → 已安装的应用」登记卸载入口（当前用户，无需管理员）
+fn register_uninstall_entry() -> bool {
+    let dir = install_dir();
+    let setup = dir.join(SETUP_EXE);
+    let setup_s = setup.to_string_lossy().to_string();
+    let uninstall_cmd = format!("\"{}\" --uninstall", setup_s);
+    let quiet_cmd = format!("\"{}\" --uninstall --silent", setup_s);
+    let mut ok = true;
+    ok &= reg_set_str(UNINSTALL_KEY, "DisplayName", "MathCraft 公式编辑器");
+    ok &= reg_set_str(UNINSTALL_KEY, "DisplayVersion", VERSION);
+    ok &= reg_set_str(UNINSTALL_KEY, "Publisher", "MathCraft");
+    ok &= reg_set_str(UNINSTALL_KEY, "InstallLocation", &dir.to_string_lossy());
+    ok &= reg_set_str(UNINSTALL_KEY, "DisplayIcon", &format!("{},0", setup_s));
+    ok &= reg_set_str(UNINSTALL_KEY, "UninstallString", &uninstall_cmd);
+    ok &= reg_set_str(UNINSTALL_KEY, "QuietUninstallString", &quiet_cmd);
+    ok &= reg_set_dword(UNINSTALL_KEY, "NoModify", 1);
+    ok &= reg_set_dword(UNINSTALL_KEY, "NoRepair", 1);
+    // EstimatedSize 以 KB 计：安装目录文件总大小
+    let mut total = 0u64;
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            if let Ok(md) = ent.metadata() {
+                if md.is_file() {
+                    total += md.len();
+                }
+            }
+        }
+    }
+    let _ = reg_set_dword(UNINSTALL_KEY, "EstimatedSize", ((total + 1023) / 1024) as u32);
+    ok
+}
+
+fn unregister_uninstall_entry() {
+    let sub = wide(UNINSTALL_KEY);
+    unsafe {
+        RegDeleteTreeW(HKEY_CURRENT_USER, sub.as_ptr());
+    }
+}
+
 fn delete_run_value(value: &str) {
     let sub = wide(RUN_KEY);
     let mut hkey: isize = 0;
@@ -412,6 +529,15 @@ fn install(silent: bool) {
         println!("[警告] 写使用说明失败：{}", e);
     }
 
+    // 清理旧版本安装器副本（MathCraft-Setup-1.x.exe），只保留当前版本，避免目录越攒越大
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name.starts_with("MathCraft-Setup-") && name.ends_with(".exe") && name != SETUP_EXE {
+                let _ = fs::remove_file(ent.path());
+            }
+        }
+    }
     // 把安装器自身复制进安装目录，供以后修复/卸载使用
     let target_setup = dir.join(SETUP_EXE);
     if let Ok(cur) = env::current_exe() {
@@ -425,8 +551,15 @@ fn install(silent: bool) {
         }
     }
     // 卸载入口
-    let bat = "@echo off\r\ncd /d \"%~dp0\"\r\n\"%~dp0MathCraft-Setup-1.3.2.exe\" --uninstall\r\n";
+    let bat = "@echo off\r\ncd /d \"%~dp0\"\r\n\"%~dp0MathCraft-Setup-1.3.3.exe\" --uninstall\r\n";
     let _ = fs::write(dir.join(UNINSTALL_CMD), bat.as_bytes());
+
+    // 登记系统卸载入口（设置 → 应用 → 已安装的应用）
+    if register_uninstall_entry() {
+        println!("已登记系统卸载入口：Windows「设置 → 应用 → 已安装的应用」→ MathCraft 公式编辑器");
+    } else {
+        println!("[提示] 未能登记系统卸载入口；仍可用 {} 卸载", dir.join(UNINSTALL_CMD).display());
+    }
 
     // 注册到 WPS
     match write_publish_xml() {
@@ -478,7 +611,8 @@ fn install(silent: bool) {
     println!("   改完点【确定】/Enter 原地替换，Ctrl+S 保存文档。");
     println!("无窗口命令行（agent 用）：{}（--help 查看用法）", dir.join("mathcraft-cli.exe").display());
     println!("使用说明：{}", dir.join(README_NAME).display());
-    println!("卸载：{}", dir.join(UNINSTALL_CMD).display());
+    println!("卸载：Windows「设置 → 应用 → 已安装的应用」→ MathCraft 公式编辑器；");
+    println!("      或运行 {}（也可 MathCraft-Setup-{}.exe --uninstall）", dir.join(UNINSTALL_CMD).display(), VERSION);
     pause_if_needed(silent);
 }
 
@@ -489,6 +623,7 @@ fn uninstall(silent: bool) {
     stop_service();
     remove_autostart();
     remove_publish_entry();
+    unregister_uninstall_entry();
     let dir = install_dir();
     let cur = env::current_exe().ok();
     if cur.is_none() || fs::canonicalize(&dir).is_err() {
@@ -545,6 +680,7 @@ fn uninstall(silent: bool) {
         let _ = fs::remove_dir_all(&dir);
         println!("已卸载并删除安装目录：{}", dir.display());
     }
+    println!("已移除：本地服务与开机自启、publish.xml 里的 MathCraftWps 条目、系统卸载入口");
     println!("原 WPS 加载项配置备份保留在：{}", publish_dir().join("publish.xml.bak-mathcraft").display());
     pause_if_needed(silent);
 }
