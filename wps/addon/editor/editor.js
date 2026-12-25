@@ -52,6 +52,9 @@
   function setSource(s) {
     const el = $("src");
     if (el && el.value !== s) el.value = s;
+    hlErrPos = -1;
+    updateHighlight();
+    acUpdate();
   }
 
   /** 去掉用户从别处粘贴时常见的数学定界符：$$...$$、$...$、\[...\]、\(...\) */
@@ -70,6 +73,247 @@
       }
     }
     return s;
+  }
+
+  // ---------- 源码编辑器增强：语法高亮 / 括号配对 / 命令补全 / 错误定位（1.6.3 起） ----------
+
+  const HL_CMD_DESC = {
+    frac: "分式", sqrt: "根号", sum: "求和", prod: "连乘", int: "积分", lim: "极限", left: "自适应左定界符", right: "自适应右定界符",
+    begin: "环境开始", end: "环境结束", text: "正体文本", mathrm: "正体", mathbf: "粗体", mathbb: "双线体", mathcal: "花体",
+    mathfrak: "哥特体", mathsf: "无衬线", mathtt: "等宽", boldsymbol: "粗斜体", hat: "尖帽", bar: "上横线", vec: "向量箭头",
+    tilde: "波浪", dot: "点", ddot: "双点", overline: "上划线", underline: "下划线", overbrace: "上花括号", underbrace: "下花括号",
+    overset: "上方标注", underset: "下方标注", stackrel: "上方标注", boxed: "方框", phantom: "占位", textcolor: "文字颜色", color: "颜色",
+    alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ϵ", theta: "θ", lambda: "λ", mu: "μ", pi: "π", sigma: "σ",
+    phi: "ϕ", omega: "ω", Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Pi: "Π", Sigma: "Σ", Phi: "Φ", Omega: "Ω",
+    to: "→", infty: "∞", partial: "∂", nabla: "∇", pm: "±", times: "×", cdot: "·", le: "≤", ge: "≥", ne: "≠", approx: "≈",
+    in: "∈", subset: "⊂", cup: "∪", cap: "∩", forall: "∀", exists: "∃", quad: "空格 1em", qquad: "空格 2em",
+    big: "大定界符", Big: "更大定界符", bigg: "特大定界符", Bigg: "最大定界符", substack: "多行下标", hspace: "水平空白",
+    pmatrix: "圆括号矩阵", bmatrix: "方括号矩阵", cases: "分段函数", aligned: "对齐多行", gather: "居中多行", multline: "多行对齐", split: "拆分对齐", array: "数组",
+  };
+
+  function escHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  /** 该位置的字符是否被奇数个反斜杠转义（\{ \} \\ 等） */
+  function isEscapedAt(src, idx) {
+    let n = 0;
+    for (let k = idx - 1; k >= 0 && src[k] === "\\"; k--) n++;
+    return n % 2 === 1;
+  }
+
+  /** 找 { } 的配对位置（跳过转义）；没有配对返回 -1 */
+  function findBraceMatch(src, idx) {
+    const ch = src[idx];
+    if (ch !== "{" && ch !== "}") return -1;
+    if (isEscapedAt(src, idx)) return -1;
+    const dir = ch === "{" ? 1 : -1;
+    let depth = 0;
+    for (let i = idx; i >= 0 && i < src.length; i += dir) {
+      const c = src[i];
+      if ((c === "{" || c === "}") && !isEscapedAt(src, i)) {
+        if (c === ch) depth++;
+        else {
+          depth--;
+          if (depth === 0) return i;
+        }
+      }
+    }
+    return -1;
+  }
+
+  /** 生成源码高亮 HTML：命令/花括号/上下标/数字/注释；errPos 标红，pairA/pairB 配对高亮 */
+  function buildHighlight(src, errPos, pairA, pairB) {
+    const out = [];
+    const n = src.length;
+    let i = 0;
+    const wrap = (cls, text) => '<span class="' + cls + '">' + escHtml(text) + "</span>";
+    while (i < n) {
+      const ch = src[i];
+      if (ch === "\\") {
+        let j = i + 1;
+        if (j < n && /[A-Za-z]/.test(src[j])) {
+          while (j < n && /[A-Za-z]/.test(src[j])) j++;
+        } else if (j < n) {
+          j++;
+        }
+        const cls = "hl-cmd" + (errPos >= i && errPos < j ? " hl-err" : "");
+        out.push(wrap(cls, src.slice(i, j)));
+        i = j;
+        continue;
+      }
+      if (ch === "%") {
+        let j = src.indexOf("\n", i);
+        if (j < 0) j = n;
+        out.push(wrap("hl-comment", src.slice(i, j)));
+        i = j;
+        continue;
+      }
+      if (ch === "{" || ch === "}") {
+        let cls = "hl-brace";
+        if (i === pairA || i === pairB) cls += " hl-brace-match";
+        if (i === errPos) cls += " hl-err";
+        out.push(wrap(cls, ch));
+        i++;
+        continue;
+      }
+      if (ch === "^" || ch === "_") {
+        out.push(wrap("hl-script", ch));
+        i++;
+        continue;
+      }
+      if (/[0-9]/.test(ch)) {
+        let j = i + 1;
+        while (j < n && /[0-9.]/.test(src[j])) j++;
+        out.push(wrap("hl-num" + (errPos >= i && errPos < j ? " hl-err" : ""), src.slice(i, j)));
+        i = j;
+        continue;
+      }
+      if (i === errPos) {
+        out.push(wrap("hl-err", ch));
+        i++;
+        continue;
+      }
+      out.push(escHtml(ch));
+      i++;
+    }
+    return out.join("");
+  }
+
+  let hlErrPos = -1;
+
+  /** 重绘高亮层（与 textarea 同步滚动）；errPos 传入时记录为当前错误位置 */
+  function updateHighlight(errPos) {
+    const el = $("src");
+    const pre = $("hl");
+    if (!el || !pre) return;
+    if (errPos !== undefined) hlErrPos = errPos;
+    const src = el.value;
+    let pairA = -1, pairB = -1;
+    if (document.activeElement === el && el.selectionStart === el.selectionEnd) {
+      const c = el.selectionStart;
+      let idx = -1;
+      if (src[c] === "{" || src[c] === "}") idx = c;
+      else if (c > 0 && (src[c - 1] === "{" || src[c - 1] === "}")) idx = c - 1;
+      if (idx >= 0) {
+        const other = findBraceMatch(src, idx);
+        if (other >= 0) {
+          pairA = idx;
+          pairB = other;
+        }
+      }
+    }
+    pre.innerHTML = buildHighlight(src, hlErrPos, pairA, pairB) + "\n";
+    pre.scrollTop = el.scrollTop;
+    pre.scrollLeft = el.scrollLeft;
+  }
+
+  // ---- 命令 / 环境自动补全 ----
+  let acState = null;
+
+  function acContext(src, caret) {
+    const before = src.slice(0, caret);
+    let m = /\\(?:begin|end)\{([A-Za-z*]*)$/.exec(before);
+    if (m) {
+      const prefix = m[1];
+      const items = Array.from(KNOWN_ENVS)
+        .filter((e) => e.indexOf(prefix) === 0)
+        .sort((a, b) => a.length - b.length || a.localeCompare(b))
+        .map((e) => ({ label: e, value: e, desc: HL_CMD_DESC[e] || "" }));
+      if (items.length) return { type: "env", start: caret - prefix.length, prefix: prefix, items: items };
+      return null;
+    }
+    m = /\\([A-Za-z]+)$/.exec(before);
+    if (!m) return null;
+    const prefix = m[1];
+    const start = caret - prefix.length - 1; // 指向反斜杠本身
+    // 排除 "\\alpha"（换行符）里第二个反斜杠的误触发：反斜杠前紧邻单个反斜杠（不是双反斜杠）时不当命令补全
+    if (start >= 1 && before[start - 1] === "\\" && (start < 2 || before[start - 2] !== "\\")) return null;
+    const items = Array.from(KNOWN_CMDS)
+      .filter((c) => c.length > 1 && c.indexOf(prefix) === 0)
+      .sort((a, b) => a.length - b.length || a.localeCompare(b))
+      .slice(0, 12)
+      .map((c) => ({ label: "\\" + c, value: c, desc: HL_CMD_DESC[c] || "" }));
+    if (!items.length) return null;
+    return { type: "cmd", start: start, prefix: prefix, items: items };
+  }
+
+  function acClose() {
+    acState = null;
+    const l = $("acList");
+    if (l) l.hidden = true;
+  }
+
+  function acRender() {
+    const l = $("acList");
+    if (!l) return;
+    if (!acState || !acState.items.length) {
+      l.hidden = true;
+      return;
+    }
+    l.innerHTML = acState.items
+      .map(
+        (it, i) =>
+          '<div class="ac-item' + (i === acState.idx ? " active" : "") + '" data-i="' + i + '">' +
+          '<span class="ac-cmd">' + escHtml(it.label) + "</span>" +
+          (it.desc ? '<span class="ac-desc">' + escHtml(it.desc) + "</span>" : "") +
+          "</div>"
+      )
+      .join("");
+    l.hidden = false;
+    const el = $("src");
+    const r = el.getBoundingClientRect();
+    const h = Math.min(176, l.scrollHeight + 8);
+    l.style.position = "fixed";
+    l.style.left = Math.max(4, r.left + 8) + "px";
+    l.style.width = Math.max(120, r.width - 16) + "px";
+    if (r.bottom + h + 6 <= window.innerHeight) l.style.top = r.bottom + 4 + "px";
+    else l.style.top = Math.max(4, r.top - h - 4) + "px";
+  }
+
+  function acUpdate() {
+    const el = $("src");
+    if (!el || document.activeElement !== el) {
+      acClose();
+      return;
+    }
+    if (el.selectionStart !== el.selectionEnd) {
+      acClose();
+      return;
+    }
+    const ctx = acContext(el.value, el.selectionStart);
+    if (!ctx) {
+      acClose();
+      return;
+    }
+    if (acState && acState.type === ctx.type && acState.start === ctx.start && acState.prefix === ctx.prefix) {
+      acState.items = ctx.items;
+      if (acState.idx >= ctx.items.length) acState.idx = 0;
+    } else {
+      acState = { type: ctx.type, start: ctx.start, prefix: ctx.prefix, items: ctx.items, idx: 0 };
+    }
+    acRender();
+  }
+
+  function acAccept(i) {
+    if (!acState) return false;
+    const el = $("src");
+    const it = acState.items[i];
+    if (!it) return false;
+    const src = el.value;
+    const before = src.slice(0, acState.start);
+    const after = src.slice(el.selectionStart);
+    // 命令补全：start 指向反斜杠本身，替换为 "\命令名 "；环境补全：start 在 { 之后，补 "名字}"
+    const ins = acState.type === "env" ? it.value + "}" : "\\" + it.value + " ";
+    el.value = before + ins + after;
+    const caret = before.length + ins.length;
+    el.setSelectionRange(caret, caret);
+    acClose();
+    hlErrPos = -1;
+    updateHighlight();
+    updateChrome();
+    scheduleRefresh(0);
+    return true;
   }
 
   // ---------- 源码校验（与 eqx latex.rs 支持的 LaTeX 子集保持一致） ----------
@@ -99,41 +343,43 @@
   /** 返回 { ok, norm, error }：空源码时 ok=false 且 error 为空（未输入不是错误） */
   function validateSource(src) {
     const norm = normalizeSource(src);
-    if (!norm) return { ok: false, norm: "", error: "" };
+    if (!norm) return { ok: false, norm: "", error: "", pos: -1 };
     const s = norm;
     const n = s.length;
     let depth = 0;
     let leftCnt = 0;
     let rightCnt = 0;
+    let lastLeft = 0;
+    let lastRight = 0;
     const envStack = [];
     let i = 0;
     while (i < n) {
       const ch = s[i];
       if (ch === "\\") {
         let j = i + 1;
-        if (j >= n) return { ok: false, norm, error: "源码末尾多了一个反斜杠 \\" };
+        if (j >= n) return { ok: false, norm, error: "源码末尾多了一个反斜杠 \\", pos: i };
         if (/[A-Za-z]/.test(s[j])) {
           while (j < n && /[A-Za-z]/.test(s[j])) j++;
           const cmd = s.slice(i + 1, j);
           if (!KNOWN_CMDS.has(cmd)) {
-            return { ok: false, norm, error: "不支持的命令：\\" + cmd + "（检查拼写，或用下方模板/符号面板插入）" };
+            return { ok: false, norm, error: "不支持的命令：\\" + cmd + "（检查拼写，或用下方模板/符号面板插入）", pos: i };
           }
-          if (cmd === "left") leftCnt++;
-          else if (cmd === "right") rightCnt++;
+          if (cmd === "left") { leftCnt++; lastLeft = i; }
+          else if (cmd === "right") { rightCnt++; lastRight = i; }
           else if (cmd === "begin" || cmd === "end") {
             let k = j;
             while (k < n && /\s/.test(s[k])) k++;
-            if (s[k] !== "{") return { ok: false, norm, error: "\\" + cmd + " 后面缺少 {环境名}" };
+            if (s[k] !== "{") return { ok: false, norm, error: "\\" + cmd + " 后面缺少 {环境名}", pos: i };
             const close = s.indexOf("}", k);
-            if (close < 0) return { ok: false, norm, error: "\\" + cmd + " 后的 {环境名} 没有闭合" };
+            if (close < 0) return { ok: false, norm, error: "\\" + cmd + " 后的 {环境名} 没有闭合", pos: i };
             const env = s.slice(k + 1, close);
             if (cmd === "begin") {
-              if (!KNOWN_ENVS.has(env)) return { ok: false, norm, error: "不支持的环境：" + env };
+              if (!KNOWN_ENVS.has(env)) return { ok: false, norm, error: "不支持的环境：" + env, pos: k };
               envStack.push(env);
             } else {
-              if (!envStack.length) return { ok: false, norm, error: "\\end{" + env + "} 没有对应的 \\begin" };
+              if (!envStack.length) return { ok: false, norm, error: "\\end{" + env + "} 没有对应的 \\begin", pos: i };
               const top = envStack.pop();
-              if (top !== env) return { ok: false, norm, error: "\\begin{" + top + "} 与 \\end{" + env + "} 不匹配" };
+              if (top !== env) return { ok: false, norm, error: "\\begin{" + top + "} 与 \\end{" + env + "} 不匹配", pos: i };
             }
             j = close + 1;
           }
@@ -146,15 +392,15 @@
       if (ch === "{") depth++;
       else if (ch === "}") {
         depth--;
-        if (depth < 0) return { ok: false, norm, error: "多了一个右花括号 }" };
+        if (depth < 0) return { ok: false, norm, error: "多了一个右花括号 }", pos: i };
       }
       i++;
     }
-    if (depth > 0) return { ok: false, norm, error: "缺少 " + depth + " 个右花括号 }" };
-    if (envStack.length) return { ok: false, norm, error: "\\begin{" + envStack[envStack.length - 1] + "} 缺少对应的 \\end" };
-    if (leftCnt > rightCnt) return { ok: false, norm, error: "\\left 缺少配对的 \\right" };
-    if (rightCnt > leftCnt) return { ok: false, norm, error: "\\right 缺少配对的 \\left" };
-    return { ok: true, norm, error: "" };
+    if (depth > 0) return { ok: false, norm, error: "缺少 " + depth + " 个右花括号 }", pos: n };
+    if (envStack.length) return { ok: false, norm, error: "\\begin{" + envStack[envStack.length - 1] + "} 缺少对应的 \\end", pos: n };
+    if (leftCnt > rightCnt) return { ok: false, norm, error: "\\left 缺少配对的 \\right", pos: lastLeft };
+    if (rightCnt > leftCnt) return { ok: false, norm, error: "\\right 缺少配对的 \\left", pos: lastRight };
+    return { ok: true, norm, error: "", pos: -1 };
   }
 
   // ---------- 模板片段 / 符号命令 ----------
@@ -717,14 +963,30 @@
     if (!v.ok) {
       state.norm = v.norm;
       if (v.error) {
-        showError(v.error, false);
+        const el = $("src");
+        const raw = getSource();
+        let where = "";
+        const pos = Number.isInteger(v.pos) && v.pos >= 0 ? v.pos : -1;
+        if (pos >= 0) {
+          const pre = raw.slice(0, Math.min(pos, raw.length));
+          const lines = pre.split("\n");
+          where = "（第 " + lines.length + " 行第 " + (lines[lines.length - 1].length + 1) + " 列）";
+        }
+        showError(v.error + where, false);
+        if (el && pos >= 0) {
+          el.focus();
+          el.setSelectionRange(pos, Math.min(pos + 1, raw.length));
+          updateHighlight(pos);
+        } else if (el) {
+          el.focus();
+        }
         toast("源码有误，请先按提示修正");
       } else {
         toast("请先输入公式源码");
         showError("", false);
+        const el = $("src");
+        if (el) el.focus();
       }
-      const el = $("src");
-      if (el) el.focus();
       return;
     }
     clearTimeout(refreshTimer);
@@ -1036,19 +1298,81 @@
   function bindSource() {
     const el = $("src");
     el.addEventListener("input", () => {
+      hlErrPos = -1;
+      updateHighlight();
+      acUpdate();
       updateChrome();
       scheduleRefresh(120);
     });
     el.addEventListener("keydown", (e) => {
       if (e.isComposing) return;
+      if (acState) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          acState.idx = (acState.idx + 1) % acState.items.length;
+          acRender();
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          acState.idx = (acState.idx - 1 + acState.items.length) % acState.items.length;
+          acRender();
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") {
+          e.preventDefault();
+          acAccept(acState.idx);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          acClose();
+          return;
+        }
+      }
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
         commit();
       } else if (e.key === "Escape") {
         e.preventDefault();
+        acClose();
         el.blur();
       }
     });
+    // 光标移动 / 选中变化 → 重画配对高亮与补全
+    const onCaret = () => {
+      updateHighlight();
+      acUpdate();
+    };
+    el.addEventListener("keyup", (e) => {
+      updateHighlight();
+      if (e.key === "Escape") return; // 已按 Esc 关闭补全：按键抬起不再重新弹出
+      acUpdate();
+    });
+    el.addEventListener("click", onCaret);
+    el.addEventListener("select", onCaret);
+    el.addEventListener("focus", onCaret);
+    el.addEventListener("blur", () => {
+      acClose();
+      updateHighlight();
+    });
+    el.addEventListener("scroll", () => {
+      const pre = $("hl");
+      if (pre) {
+        pre.scrollTop = el.scrollTop;
+        pre.scrollLeft = el.scrollLeft;
+      }
+      acRender();
+    });
+    const ac = $("acList");
+    if (ac) {
+      ac.addEventListener("mousedown", (e) => {
+        const t = e.target && e.target.closest ? e.target.closest(".ac-item") : null;
+        if (!t) return;
+        e.preventDefault();
+        acAccept(Number(t.getAttribute("data-i")));
+      });
+    }
   }
 
   function isTypingTarget(t) {

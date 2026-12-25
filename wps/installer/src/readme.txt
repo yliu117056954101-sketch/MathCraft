@@ -1,5 +1,11 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.6.2 · Windows 64 位 · 离线安装包
+版本 1.6.3 · Windows 64 位 · 离线安装包
+
+1.6.3 更新要点（LaTeX 源码编辑器增强）
+  · 语法高亮：命令（蓝）、花括号（棕）、^ _（紫）、数字（绿）、% 注释（灰）——高亮层叠在输入框下，输入仍原生。
+  · 括号配对：光标紧邻 { 或 } 时高亮配对的另一侧（含嵌套与 \{ \} 转义处理）。
+  · 命令/环境补全：输入 \fra 弹候选（含中文说明），↑↓ 选择，Enter/Tab 接受，Esc 关闭；\begin{pm 补 pmatrix 等。
+  · 错误定位：校验失败的提示附「（第 L 行第 C 列）」，光标自动选中出错字符并在输入区标红。
 
 1.6.2 更新要点（SVG 矢量输出）
   · 引擎新增 SVG 输出（render_node_svg / render_latex_svg）：字形轮廓转 path、规则线转 rect，颜色跟随 \textcolor/\color，
@@ -487,8 +493,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.6.2 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.2。
+  update --skip 1.6.3 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.3。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

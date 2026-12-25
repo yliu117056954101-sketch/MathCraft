@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>公式编辑器 · MathCraft 1.6.2（WPS 加载项）</title>
+  <title>公式编辑器 · MathCraft 1.6.3（WPS 加载项）</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="editor/editor.css" />
 </head>
@@ -11,7 +11,7 @@
   <div id="app">
     <div class="topbar">
       <span class="brand" aria-hidden="true">ƒx</span>
-      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.6.2（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.6.2</span></span>
+      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.6.3（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.6.3</span></span>
       <span class="subtitle" id="subtitle">初始化中…</span>
       <button id="btnUpdate" class="up-btn" type="button" title="检查更新与自动更新设置">更新<span id="upDot" class="up-dot" hidden></span></button>
     </div>
@@ -46,8 +46,12 @@
         <span class="card-title">LaTeX 源码</span>
         <span class="card-hint" id="lblHint">Ctrl+Enter 写入 WPS</span>
       </div>
-      <textarea id="src" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"
-        placeholder="输入 LaTeX，例如 \frac{a}{b} + \sqrt{x}"></textarea>
+      <div class="src-wrap">
+        <pre id="hl" class="src-hl" aria-hidden="true"></pre>
+        <textarea id="src" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"
+          placeholder="输入 LaTeX，例如 \frac{a}{b} + \sqrt{x}"></textarea>
+        <div id="acList" class="ac-list" hidden></div>
+      </div>
     </div>
 
     <div class="palette-card">
