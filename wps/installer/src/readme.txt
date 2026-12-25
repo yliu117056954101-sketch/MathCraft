@@ -1,5 +1,11 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.5.12 · Windows 64 位 · 离线安装包
+版本 1.5.13 · Windows 64 位 · 离线安装包
+
+1.5.13 更新要点（空版本：仅版本号 +1，用于验证在线更新）
+  · 本版无功能改动（与 1.5.12 相同，仅版本号 1.5.12→1.5.13），用于从 1.5.10 / 1.5.11 / 1.5.12 走一遍在线更新：
+    面板「立即检查」→「下载更新」（进度条）→「立即更新」（安装进度 / 安装器）→ 服务重启 → 面板显示 v1.5.13。
+  · 1.5.12 起检查更新遇 GitHub API 403 限流会自动走网页/Atom 兜底；若安装失败仍按面板提示手动运行
+    updates\MathCraft-Setup-1.5.13.exe --silent 即可，日志见 updates\install.log / install-raw.log。
 
 1.5.12 更新要点（检查更新遇 GitHub API 403 限流的兜底与显示修正）
   · 非 API 兜底：API 限流/失败时自动改走 ① 网页 releases/latest 302 跳转（读 /releases/tag/vX 得版本）
@@ -419,8 +425,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.5.12 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.12。
+  update --skip 1.5.13 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.13。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
