@@ -79,6 +79,8 @@
       // 结构 / 环境 / 文本 / 间距 / 定界符名
       "frac dfrac tfrac binom dbinom tbinom overrightarrow overleftarrow overleftrightarrow xrightarrow xleftarrow sqrt left right begin end text mathrm operatorname textrm , : > ; ! quad qquad limits nolimits displaystyle textstyle overline underline overbrace underbrace " +
       "lfloor rfloor lceil rceil lbrace rbrace langle rangle vert Vert " +
+      // 字体变体 / 堆叠标注 / 边框 / 占位 / 手动定界符 / 颜色 / 多行
+      "mathbf mathit mathbb mathcal mathfrak mathsf mathtt boldsymbol bm overset underset stackrel boxed phantom hphantom vphantom big bigl bigr bigm Big Bigl Bigr Bigm bigg biggl biggr biggm Bigg Biggl Biggr Biggm textcolor color substack notag nonumber tag " +
       // 重音
       "hat bar vec tilde dot ddot check breve acute grave widehat widetilde " +
       // 正体函数名
@@ -92,7 +94,7 @@
   // 单字符命令：\{ \} \| \\ \, \; \: \> \! 以及反斜杠+空格
   ["{", "}", "|", "\\", ",", ":", ">", ";", "!", " "].forEach((c) => KNOWN_CMDS.add(c));
 
-  const KNOWN_ENVS = new Set(["pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "cases", "aligned", "align", "align*", "array"]);
+  const KNOWN_ENVS = new Set(["pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "cases", "aligned", "align", "align*", "array", "split", "gather", "gather*", "multline", "multline*", "eqnarray", "eqnarray*"]);
 
   /** 返回 { ok, norm, error }：空源码时 ok=false 且 error 为空（未输入不是错误） */
   function validateSource(src) {

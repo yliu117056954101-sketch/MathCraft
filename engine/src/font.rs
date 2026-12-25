@@ -1,6 +1,7 @@
 //! 字体：OpenType MATH 常量、字形度量、轮廓 → tiny-skia Path。
 //! P0 使用 Latin Modern Math（OFL）。
 
+use crate::ast::Variant;
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 use tiny_skia::PathBuilder;
 
@@ -161,6 +162,19 @@ impl Font {
             .or_else(|| self.face.glyph_index(ch))
     }
 
+    /// 按字体变体取字形（\mathbf \mathbb \mathcal \mathfrak \mathsf \mathtt \mathit \boldsymbol）。
+    /// 变体没有对应字形时（例如字体不含 \mathcal 小写、\mathbb 希腊字母）回退到普通/斜体字形。
+    pub fn glyph_variant(&self, ch: char, italic: bool, variant: Variant) -> Option<GlyphId> {
+        if variant != Variant::Normal {
+            if let Some(c) = variant_char(ch, variant) {
+                if let Some(g) = self.face.glyph_index(c) {
+                    return Some(g);
+                }
+            }
+        }
+        self.glyph(ch, italic)
+    }
+
     pub fn advance_em(&self, gid: GlyphId) -> f32 {
         self.face.glyph_hor_advance(gid).unwrap_or(0) as f32 / self.upem
     }
@@ -317,4 +331,103 @@ fn read_consts(face: &Face<'static>, upem: f32) -> MathConsts {
     c.underbar_rule_thickness = mv(k.underbar_rule_thickness(), upem);
     c.underbar_extra_descender = mv(k.underbar_extra_descender(), upem);
     c
+}
+
+/// 字符在指定字体变体下的 Unicode 码位（Mathematical Alphanumeric Symbols；无对应变体时返回 None）
+pub fn variant_char(ch: char, v: Variant) -> Option<char> {
+    use Variant::*;
+    let up = if ('A'..='Z').contains(&ch) { Some(ch as u32 - 'A' as u32) } else { None };
+    let lo = if ('a'..='z').contains(&ch) { Some(ch as u32 - 'a' as u32) } else { None };
+    let dg = if ('0'..='9').contains(&ch) { Some(ch as u32 - '0' as u32) } else { None };
+    let greek_upper = |seq: &str, base: u32| -> Option<char> {
+        seq.chars().position(|c| c == ch).and_then(|i| char::from_u32(base + i as u32))
+    };
+    let greek_lower = |base: u32| -> Option<char> {
+        // α..ρ（0x3B1..=0x3C1）→ base+0..=16；ς（0x3C2）→ base+17；σ..ω（0x3C3..=0x3C9）→ base+18..=24
+        if ('\u{3B1}'..='\u{3C1}').contains(&ch) {
+            char::from_u32(base + (ch as u32 - 0x3B1))
+        } else if ch == '\u{3C2}' {
+            char::from_u32(base + 17)
+        } else if ('\u{3C3}'..='\u{3C9}').contains(&ch) {
+            char::from_u32(base + 18 + (ch as u32 - 0x3C3))
+        } else {
+            None
+        }
+    };
+    // 希腊变体符号：ϵ ϑ ϰ ϕ ϱ ϖ
+    let greek_sym = |base: u32| -> Option<char> {
+        let i = match ch {
+            '\u{3F5}' => 0,
+            '\u{3D1}' => 1,
+            '\u{3F0}' => 2,
+            '\u{3D5}' => 3,
+            '\u{3F1}' => 4,
+            '\u{3D6}' => 5,
+            _ => return None,
+        };
+        char::from_u32(base + i)
+    };
+    const GREEK_UP: &str = "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡϴΣΤΥΦΧΨΩ";
+
+    let cp: Option<u32> = match v {
+        Normal => None,
+        Bold => {
+            if let Some(i) = up { Some(0x1D400 + i) }
+            else if let Some(i) = lo { Some(0x1D41A + i) }
+            else if let Some(i) = dg { Some(0x1D7CE + i) }
+            else { greek_upper(GREEK_UP, 0x1D6A8).map(|c| c as u32).or_else(|| greek_lower(0x1D6C2).map(|c| c as u32)).or_else(|| greek_sym(0x1D6DB).map(|c| c as u32)) }
+        }
+        Italic => {
+            if ch == 'h' { Some(0x210E) }
+            else if let Some(i) = up { Some(0x1D434 + i) }
+            else if let Some(i) = lo { Some(0x1D44E + i) }
+            else { greek_lower(0x1D6FC).map(|c| c as u32).or_else(|| greek_sym(0x1D716).map(|c| c as u32)) }
+        }
+        BoldItalic => {
+            if let Some(i) = up { Some(0x1D468 + i) }
+            else if let Some(i) = lo { Some(0x1D482 + i) }
+            else if let Some(i) = dg { Some(0x1D7CE + i) }
+            else { greek_upper(GREEK_UP, 0x1D71C).map(|c| c as u32).or_else(|| greek_lower(0x1D736).map(|c| c as u32)).or_else(|| greek_sym(0x1D74F).map(|c| c as u32)) }
+        }
+        DoubleStruck => {
+            if let Some(i) = up {
+                Some(match ch {
+                    'C' => 0x2102, 'H' => 0x210D, 'N' => 0x2115, 'P' => 0x2119,
+                    'Q' => 0x211A, 'R' => 0x211D, 'Z' => 0x2124, _ => 0x1D538 + i,
+                })
+            } else if let Some(i) = lo { Some(0x1D552 + i) }
+            else if let Some(i) = dg { Some(0x1D7D8 + i) }
+            else { None }
+        }
+        Script => {
+            if let Some(i) = up {
+                Some(match ch {
+                    'B' => 0x212C, 'E' => 0x2130, 'F' => 0x2131, 'H' => 0x210B,
+                    'I' => 0x2110, 'L' => 0x2112, 'M' => 0x2133, 'R' => 0x211B, _ => 0x1D49C + i,
+                })
+            } else { None } // 本字体无 \mathcal 小写字形 → 由 glyph_variant 回退到斜体
+        }
+        Fraktur => {
+            if let Some(i) = up {
+                Some(match ch {
+                    'C' => 0x212D, 'H' => 0x210C, 'I' => 0x2111, 'R' => 0x211C, 'Z' => 0x2128,
+                    _ => 0x1D504 + i,
+                })
+            } else if let Some(i) = lo { Some(0x1D51E + i) }
+            else { None }
+        }
+        SansSerif => {
+            if let Some(i) = up { Some(0x1D5A0 + i) }
+            else if let Some(i) = lo { Some(0x1D5BA + i) }
+            else if let Some(i) = dg { Some(0x1D7E2 + i) }
+            else { None }
+        }
+        Monospace => {
+            if let Some(i) = up { Some(0x1D670 + i) }
+            else if let Some(i) = lo { Some(0x1D68A + i) }
+            else if let Some(i) = dg { Some(0x1D7F6 + i) }
+            else { None }
+        }
+    };
+    cp.and_then(char::from_u32)
 }

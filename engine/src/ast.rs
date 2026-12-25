@@ -47,6 +47,20 @@ pub enum Node {
     },
     /// 显式空白（em）
     Space(f32),
+    /// 字体变体：\mathbf \mathit \mathbb \mathcal \mathfrak \mathsf \mathtt \boldsymbol \bm
+    Fancy { variant: Variant, body: Box<Node> },
+    /// 上下堆叠标注：\overset{above}{base} / \underset{below}{base} / \stackrel{above}{base}
+    Stack { base: Box<Node>, above: Option<Box<Node>>, below: Option<Box<Node>> },
+    /// \boxed{...}：带边框
+    Boxed { base: Box<Node> },
+    /// \phantom{...}：占位（宽高保留、不绘制）
+    Phantom { base: Box<Node> },
+    /// 手动尺寸定界符：\big \Big \bigg \Bigg（及 l/r/m 变体），level 0..=3 → 1.2/1.8/2.4/3.0 倍
+    BigDelim { ch: String, level: u8 },
+    /// \color{red}{...} / \textcolor{red}{...}：RGB 颜色
+    Color { color: [u8; 3], body: Box<Node> },
+    /// multline 环境：首行左对齐、末行右对齐、中间行居中
+    Multline { rows: Vec<Vec<Node>> },
 }
 
 impl Node {
@@ -125,5 +139,35 @@ impl AccentKind {
             "widetilde" => AccentKind::WideTilde,
             _ => return None,
         })
+    }
+}
+
+/// 数学字母字体变体（Unicode Mathematical Alphanumeric Symbols）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    Normal,
+    Bold,
+    Italic,
+    BoldItalic,
+    DoubleStruck,
+    Script,
+    Fraktur,
+    SansSerif,
+    Monospace,
+}
+
+impl Variant {
+    pub fn command(self) -> &'static str {
+        match self {
+            Variant::Normal => "",
+            Variant::Bold => "mathbf",
+            Variant::Italic => "mathit",
+            Variant::BoldItalic => "boldsymbol",
+            Variant::DoubleStruck => "mathbb",
+            Variant::Script => "mathcal",
+            Variant::Fraktur => "mathfrak",
+            Variant::SansSerif => "mathsf",
+            Variant::Monospace => "mathtt",
+        }
     }
 }

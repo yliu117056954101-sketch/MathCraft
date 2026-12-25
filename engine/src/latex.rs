@@ -200,8 +200,20 @@ impl Parser {
         s
     }
 
+    /// 读一个花括号参数原文（不解析，用于颜色名等）；没有 { 时返回空串
+    fn parse_raw_arg(&mut self) -> String {
+        if matches!(self.peek(), Some(Tok::LBrace)) {
+            self.next();
+            self.parse_raw_group()
+        } else {
+            String::new()
+        }
+    }
+
     fn parse_delim(&mut self) -> String {
         match self.next() {
+            Some(Tok::LBracket) => "[".into(),
+            Some(Tok::RBracket) => "]".into(),
             Some(Tok::Char(c)) => match c {
                 '.' => String::new(),
                 _ => c.to_string(),
@@ -270,7 +282,20 @@ impl Parser {
                 break;
             }
         }
-        let aligned = matches!(env, "aligned" | "align" | "align*" | "array");
+        if matches!(env, "multline" | "multline*") {
+            return Node::Multline { rows };
+        }
+        let aligned = matches!(env, "aligned" | "align" | "align*" | "array" | "split" | "eqnarray" | "eqnarray*");
+        // gather / gather*：多行居中（不按列对齐，走 Matrix 的居中布局）
+        if matches!(env, "gather" | "gather*") {
+            return Node::Matrix {
+                rows,
+                left: String::new(),
+                right: String::new(),
+                aligned: false,
+                cases: false,
+            };
+        }
         let (left, right): (&str, &str) = match env {
             "pmatrix" => ("(", ")"),
             "bmatrix" => ("[", "]"),
@@ -408,13 +433,98 @@ impl Parser {
                     self.next();
                     let s = self.parse_raw_group();
                     if cmd == "mathrm" {
-                        Some(Node::Sym(s))
+                        // 正体字母（\mathrm{abc}）：不能走 Sym（Sym 的字母默认斜体）
+                        Some(Node::Upright(s))
                     } else {
                         Some(Node::Text(s))
                     }
                 } else {
                     None
                 }
+            }
+            "mathbf" | "mathit" | "mathbb" | "mathcal" | "mathfrak" | "mathsf" | "mathtt" | "boldsymbol" | "bm" => {
+                let variant = match cmd {
+                    "mathbf" => crate::ast::Variant::Bold,
+                    "mathit" => crate::ast::Variant::Italic,
+                    "mathbb" => crate::ast::Variant::DoubleStruck,
+                    "mathcal" => crate::ast::Variant::Script,
+                    "mathfrak" => crate::ast::Variant::Fraktur,
+                    "mathsf" => crate::ast::Variant::SansSerif,
+                    "mathtt" => crate::ast::Variant::Monospace,
+                    _ => crate::ast::Variant::BoldItalic,
+                };
+                let body = self.parse_arg();
+                Some(Node::Fancy { variant, body: Box::new(body) })
+            }
+            "overset" | "underset" | "stackrel" => {
+                let label = self.parse_arg();
+                let base = self.parse_arg();
+                if cmd == "underset" {
+                    Some(Node::Stack { base: Box::new(base), above: None, below: Some(Box::new(label)) })
+                } else {
+                    Some(Node::Stack { base: Box::new(base), above: Some(Box::new(label)), below: None })
+                }
+            }
+            "boxed" => {
+                let base = self.parse_arg();
+                Some(Node::Boxed { base: Box::new(base) })
+            }
+            "phantom" | "hphantom" | "vphantom" => {
+                let base = self.parse_arg();
+                Some(Node::Phantom { base: Box::new(base) })
+            }
+            "big" | "bigl" | "bigr" | "bigm" | "Big" | "Bigl" | "Bigr" | "Bigm" | "bigg" | "biggl"
+            | "biggr" | "biggm" | "Bigg" | "Biggl" | "Biggr" | "Biggm" => {
+                let level = if cmd.starts_with("Bigg") {
+                    3
+                } else if cmd.starts_with("bigg") {
+                    2
+                } else if cmd.starts_with("Big") {
+                    1
+                } else {
+                    0
+                };
+                let ch = self.parse_delim();
+                Some(Node::BigDelim { ch, level })
+            }
+            "textcolor" => {
+                let name = self.parse_raw_arg();
+                let body = self.parse_arg();
+                Some(Node::Color { color: parse_color(&name), body: Box::new(body) })
+            }
+            "color" => {
+                let name = self.parse_raw_arg();
+                let body = if matches!(self.peek(), Some(Tok::LBrace)) {
+                    self.parse_arg()
+                } else {
+                    self.parse_atom().unwrap_or(Node::Row(vec![]))
+                };
+                Some(Node::Color { color: parse_color(&name), body: Box::new(body) })
+            }
+            "substack" => {
+                if matches!(self.peek(), Some(Tok::LBrace)) {
+                    self.next();
+                    let raw = self.parse_raw_group();
+                    let rows: Vec<Vec<Node>> = raw
+                        .split("\\\\")
+                        .map(|part| vec![parse_latex(part)])
+                        .collect();
+                    Some(Node::Matrix { rows, left: String::new(), right: String::new(), aligned: false, cases: false })
+                } else {
+                    None
+                }
+            }
+            "notag" | "nonumber" => None,
+            "tag" => {
+                // 编号由行间编号功能处理；这里吞掉参数避免把 \tag 文字画进公式
+                if matches!(self.peek(), Some(Tok::Char('*'))) {
+                    self.next();
+                }
+                if matches!(self.peek(), Some(Tok::LBrace)) {
+                    self.next();
+                    let _ = self.parse_raw_group();
+                }
+                None
             }
             "," => Some(Node::Space(3.0 / 18.0)),
             ":" | ">" => Some(Node::Space(4.0 / 18.0)),
@@ -596,6 +706,38 @@ fn command_symbol(cmd: &str) -> Option<&'static str> {
         "bigwedge" => "⋀",
         _ => return None,
     })
+}
+
+/// 解析颜色名（xcolor 常用名）或 #RRGGBB / RRGGBB；未识别时用默认墨色 #11141c
+fn parse_color(name: &str) -> [u8; 3] {
+    let s = name.trim();
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if let Ok(v) = u32::from_str_radix(hex, 16) {
+            return [((v >> 16) & 0xff) as u8, ((v >> 8) & 0xff) as u8, (v & 0xff) as u8];
+        }
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "red" => [220, 38, 38],
+        "blue" => [37, 99, 235],
+        "green" => [22, 163, 74],
+        "orange" => [234, 88, 12],
+        "purple" | "violet" => [147, 51, 234],
+        "cyan" => [8, 145, 178],
+        "magenta" => [219, 39, 119],
+        "yellow" => [202, 138, 4],
+        "teal" => [13, 148, 136],
+        "brown" => [120, 53, 15],
+        "navy" => [30, 58, 138],
+        "olive" => [101, 163, 13],
+        "maroon" => [127, 29, 29],
+        "lime" => [101, 163, 13],
+        "pink" => [219, 39, 119],
+        "gray" | "grey" => [107, 114, 128],
+        "white" => [255, 255, 255],
+        "black" => [17, 20, 28],
+        _ => [17, 20, 28],
+    }
 }
 
 /// 把 LaTeX 解析为 AST；遇到无法识别的命令不报错，而是原样作为正体文本保留。

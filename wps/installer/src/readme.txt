@@ -1,5 +1,14 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.6.0 · Windows 64 位 · 离线安装包
+版本 1.6.1 · Windows 64 位 · 离线安装包
+
+1.6.1 更新要点（补齐高频 LaTeX 命令）
+  · 字体变体：\mathbf \mathit \mathbb \mathcal \mathfrak \mathsf \mathtt \boldsymbol \bm（Unicode 数学字母，
+    内置字体缺字形时回退：\mathcal 小写回退斜体）。\mathrm 改为正体输出。
+  · 堆叠标注：\overset \underset \stackrel；边框 \boxed；占位 \phantom（含 hphantom/vphantom）；
+    手动定界符 \big \Big \bigg \Bigg 及 l/r/m 变体；颜色 \textcolor{red}{…} / \color{red} …（常用颜色名或 #RRGGBB）。
+  · 多行：\substack{a\\b}；环境 gather/gather*（居中）、multline/multline*（首左末右中间居中）、split、eqnarray/eqnarray*；
+    \tag/\notag/\nonumber 先做吞掉处理（编号留给后续版本）。
+  · 前端命令白名单同步；引擎新增 tests/features_test.rs（9 项）。
 
 1.6.0 更新要点（公共内核 + 宿主适配层 + 公式元数据规范）
   · 公式元数据规范 formula:v1:<base64(JSON{latex,fontSize,display})> 抽为宿主无关的公共实现
@@ -472,8 +481,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.6.0 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.0。
+  update --skip 1.6.1 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.1。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

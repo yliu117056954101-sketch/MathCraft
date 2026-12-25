@@ -40,8 +40,15 @@ fn rasterize(node: &Node, font: &Font, px_per_em: f32, display: bool, pad: f32, 
     paint.anti_alias = true;
 
     for it in &lb.items {
+        let col = match it {
+            Item::Glyph { color, .. } | Item::Rule { color, .. } => *color,
+        };
+        match col {
+            Some([r, g, b]) => paint.set_color_rgba8(r, g, b, 255),
+            None => paint.set_color_rgba8(17, 20, 28, 255),
+        }
         match *it {
-            Item::Glyph { gid, x, y, size, sx } => {
+            Item::Glyph { gid, x, y, size, sx, .. } => {
                 let gx = base_x + x * scale;
                 let gy = base_y - y * scale;
                 let mut pb = PathBuilder::new();
@@ -51,7 +58,7 @@ fn rasterize(node: &Node, font: &Font, px_per_em: f32, display: bool, pad: f32, 
                     }
                 }
             }
-            Item::Rule { x, y, w: rw, h: rh } => {
+            Item::Rule { x, y, w: rw, h: rh, .. } => {
                 let rx = base_x + x * scale;
                 let rb = base_y - y * scale; // 下缘
                 if let Some(rect) = Rect::from_xywh(rx, rb - rh * scale, (rw * scale).max(0.0), (rh * scale).max(0.0)) {
