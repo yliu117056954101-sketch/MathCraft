@@ -15,9 +15,9 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 
 // 模拟服务状态
 const st = {
-  ok: true, current: '1.4.2', latest: '1.4.3', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.4.3（当前 v1.4.2）', wpsRunning: true, pendingInstall: false,
-  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.4.2',
+  ok: true, current: '1.4.3', latest: '1.4.4', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.4.4（当前 v1.4.3）', wpsRunning: true, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.4.4',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
 };
@@ -63,7 +63,7 @@ const fail = (m) => { throw new Error(m); };
 await page.goto(PAGE_URL);
 await page.waitForFunction('window.__formulaReady === true', null, { timeout: 30000 });
 await page.waitForTimeout(500);
-await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.4.3"', null, { timeout: 5000 });
+await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.4.4"', null, { timeout: 5000 });
 
 // 1) 顶栏按钮与小红点
 const dotVisible = await page.evaluate('!document.getElementById("upDot").hidden');
@@ -93,7 +93,7 @@ const init = await page.evaluate(() => ({
   tip: document.getElementById('upTip').textContent,
 }));
 console.log('2) 初始面板:', JSON.stringify(init));
-if (init.cur !== 'v1.4.2' || init.latest !== 'v1.4.3') fail('版本显示错误');
+if (init.cur !== 'v1.4.3' || init.latest !== 'v1.4.4') fail('版本显示错误');
 if (!init.ac || init.ad || init.ai) fail('默认开关应为 自动检查开 / 自动下载关 / 自动安装关');
 if (!init.bl) fail('行内基线对齐开关默认应勾选');
 if (init.disDownload || !init.disInstall || init.skipHidden || !init.unskipHidden) fail('按钮初始状态不对');

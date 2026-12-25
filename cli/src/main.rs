@@ -23,7 +23,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.4.2";
+const VERSION: &str = "1.4.3";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -113,8 +113,12 @@ fn print_help() {
     w:position（按基线深度下移），之后在 WPS 里单击公式仍可用 MathCraft 任务窗格编辑。
     --no-baseline：不写 w:position（公式底部贴基线、略高；用于个别排版异常环境）。
   · fix-baseline：修复被旧版（≤1.4.1）编辑器误伤的行内基线残留——删除正文文字 run 与段落标记
-    (w:pPr/w:rPr) 上被错写的 w:position，并按公式实际深度重写每个公式 run 的正确 w:position
+    (w:pPr/w:rPr) 上被错写的 w:position，并按公式实际深度改正每个公式 run 的 w:position
     （行间公式清掉 w:position）。建议先 --out 输出副本核对，再替换原文件。
+    输出 JSON 统计口径：formulaRunsFixed = 公式 run 的 w:position 实际被补写/改正的个数；
+    formulaRunsCleared = 行间公式被删除 position 的个数（原本就正确的公式 run 不动、不计数）；
+    removedPositions = 被删除的旧 w:position 标签总数（= 改正/清除的公式 run 旧标签 + 文字 run + 段落标记）；
+    textRunsCleaned / paragraphMarksCleaned = 被清理的文字 run / 段落标记个数。
   · 成功输出一行 JSON；失败 stderr 报错并非 0 退出。"#
     );
 }
@@ -1548,16 +1552,18 @@ fn fix_baseline_xml(xml: &str) -> Result<(String, FixStats), String> {
         };
         let run = &xml[h.run_start..h.run_end];
         let old_pos = find_position(run);
-        let (new_run, removed) = fix_formula_run(run, expected)?;
-        stats.removed_positions += removed;
+        // 只有「旧值 ≠ 期望值」才改公式 run：本来已经正确的（如 -10 对 -10）原样保留，
+        // 不重写、不计入 formulaRunsFixed / removedPositions —— 让统计口径与输出文件一致。
         if old_pos != expected {
+            let (new_run, removed) = fix_formula_run(run, expected)?;
+            stats.removed_positions += removed;
             if expected.is_some() {
                 stats.formula_fixed += 1;
             } else {
                 stats.formula_cleared += 1;
             }
+            edits.push((h.run_start, h.run_end, new_run));
         }
-        edits.push((h.run_start, h.run_end, new_run));
         protected.push((h.run_start, h.run_end));
     }
     for (rs, re) in scan_runs(xml) {
@@ -1725,5 +1731,31 @@ mod tests {
         // \frac{a}{b}+\sqrt{x}+1 @12pt：belowBaselinePt=5.43 → -5pt → -10 半磅
         assert!(fixed.contains(r#"<w:r><w:rPr><w:position w:val="-10"/></w:rPr><w:drawing>"#));
         assert_eq!(fixed.matches("w:position").count(), 1);
+    }
+
+    #[test]
+    fn fix_baseline_keeps_correct_formula_untouched() {
+        // 模拟用户 mc_accept.docx：公式图片 run 本来就有正确的 -10，污染只在文字 run 与段落标记
+        let base = polluted_doc(r"\frac{a}{b}+\sqrt{x}+1", 12, false);
+        let xml = base.replace(
+            r#"<w:r><w:drawing>"#,
+            r#"<w:r><w:rPr><w:position w:val="-10"/></w:rPr><w:drawing>"#,
+        );
+        let (fixed, st) = fix_baseline_xml(&xml).unwrap();
+        assert_eq!(st.formulas, 1);
+        assert_eq!(st.formula_fixed, 0); // 公式本来正确：不重写、不计 fixed
+        assert_eq!(st.formula_cleared, 0);
+        assert_eq!(st.text_runs_cleaned, 2);
+        assert_eq!(st.paragraph_marks_cleaned, 1);
+        assert_eq!(st.removed_positions, 3); // 仅文字 run(2) + 段落标记(1)，不再多算公式旧值
+        assert_eq!(fixed.matches("w:position").count(), 1);
+        assert!(fixed.contains(r#"<w:r><w:rPr><w:position w:val="-10"/></w:rPr><w:drawing>"#));
+        // 幂等：再跑全 0
+        let (again, st2) = fix_baseline_xml(&fixed).unwrap();
+        assert_eq!(again, fixed);
+        assert_eq!(st2.removed_positions, 0);
+        assert_eq!(st2.formula_fixed, 0);
+        assert_eq!(st2.text_runs_cleaned, 0);
+        assert_eq!(st2.paragraph_marks_cleaned, 0);
     }
 }
