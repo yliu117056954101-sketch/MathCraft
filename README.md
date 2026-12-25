@@ -14,6 +14,28 @@ MathCraft 是一个本地离线的公式编辑器：**LaTeX 源码输入 + 实�
 - **当前定位（请务必知悉）**：这是**初版**，是个人为了日常办公自用而写的，可能存在不少 bug，也远未覆盖 MathType 的全部能力（例如矩阵增删行列、OLE 双击直接编辑、SVG/EMF 矢量输出等尚未实现）。目前仅供**自己自用**，不保证兼容性与长期维护；如果拿它处理重要文档，请先备份、先在副本上试。
 - **开源精神**：做这个项目也受到 ArtCraft 团队（WordCraft、PdfCraft 等 Craft 系列，GitHub：`storytold`）的感染——他们用纯 Rust 从零重写 Word、PDF 等日常办公软件并开源，把工具的选择权交还给用户。我现在日常也在用他们的 PdfCraft、CADCraft 和 SolidCraft，确实很方便，于是萌生了「公式编辑也可以自己做一个」的想法，这就是 MathCraft 的由来。MathCraft 是在「公式编辑」这个更小的切口上，按同样的思路做的一次个人尝试；因此也把源码公开，若对你有用，欢迎自取、修改。
 
+## 开发方式与工具链
+
+### 大模型
+
+- **DeepSeek V4.1 Flash**：本项目的代码与文档（公式引擎 `engine/`、WASM 胶水、WPS 任务窗格前端、本地服务、离线安装器、无窗口 CLI、测试脚本与 README/使用说明）由作者在 **DeepSeek V4.1 Flash** 的辅助下完成——作者负责提需求、拍板方案、准备测试文档并在真机 WPS 里验收；模型负责具体实现、排查问题与整理文档。
+- MathCraft 本体**不调用任何大模型、不联网**：运行时完全离线，本地服务只监听 `127.0.0.1`。
+
+### 工具链
+
+| 环节 | 所用技术 / 工具 |
+|---|---|
+| 语言 | Rust（`engine` edition 2024；workspace 统一 release profile：`opt-level="z"`、LTO、`codegen-units=1`、`panic="abort"`、`strip`）；前端为原生 HTML / CSS / JavaScript（无框架、无打包器）；测试与辅助脚本用 Node.js、Python 3 |
+| 公式引擎 `engine/`（`eqx` crate） | `tiny-skia 0.12`（`png-format` 特性）做 2D 光栅化；`ttf-parser 0.25` 解析 OTF 字形与 MATH 表；自写 LaTeX 子集解析器 → AST → 盒式排版 → PNG 渲染（写 pHYs DPI）；内置字体 `latinmodern-math.otf`；不依赖 WPS/浏览器，可独立复用 |
+| WASM 胶水 `wps/wasm/` | 目标 `wasm32-unknown-unknown`、`cdylib`；**不使用 wasm-bindgen**，手写 `alloc` / `free` / `render_latex` / `render_metrics` 等导出与线性内存协议；前端用浏览器原生 `WebAssembly.instantiate` 加载 |
+| WPS 加载项 `wps/addon/` | WPS 文字加载项机制（`%APPDATA%\kingsoft\wps\jsaddons\publish.xml` + `manifest.xml`）；功能区 `ribbon.xml`（customUI，`getImage` 回调，SVG 大图标）；任务窗格页面 `taskpane.html` + `editor/*.js`（原生 DOM，宽 400px）；JS API：`window.Application`、`Selection`、`InlineShapes.AddPicture`、`AlternativeText`、`Font.Position`、`PluginStorage` 等，完成插图 / 替换 / 读取源码 / 基线对齐 |
+| 本地服务 `wps/service/` | 纯 Rust 标准库手写 HTTP 服务（无 Web 框架），监听 `127.0.0.1:8799`：静态 addon、`/upload-png`（临时 PNG 中转）、`/health`；由安装器注册 HKCU 开机自启 |
+| 离线安装器 `wps/installer/` | 纯 Rust + Win32 API（`advapi32` 注册表写开机自启 `MathCraftService` 与「显示功能区分组名」），`include_bytes!` 内嵌 payload 打成单文件 exe；合并写 `publish.xml`、自动清理旧版 FormulaPad、`--silent` 静默安装、`--uninstall` 自删除；**无 NSIS / Inno 等第三方安装框架** |
+| 无窗口 CLI `cli/`（`mathcraft-cli`） | 自写参数解析；`zip 3.0.0`（`default-features=false`，`deflate-flate2-zlib-rs` → `flate2 1.1.11` + `zlib-rs 0.6.10`）读写 docx；`serde_json 1.0.157`、`base64 0.22.1` 处理元数据；直接修改 OOXML（`word/document.xml`、`word/_rels/document.xml.rels`、`[Content_Types].xml`、`word/media/`），不依赖 WPS 或 Office |
+| 测试 / 验收 | 引擎单测 `engine/examples/edit_test.rs` 等；Playwright（`playwright-core` + Chromium）跑任务窗格 mock 冒烟与布局截图（`tools/source_editor_test.mjs`、`tools/source_layout_test.mjs`）；真机验收用 Python + Pillow + ctypes（Win32 `user32` 枚举窗口、点击、截屏，`tools/wpsgui.py`）在 WPS 个人版 12.1.0.30321 上验证 |
+| 构建 / 发布 | PowerShell 一键构建脚本 `tools/build-wps.ps1`（wasm → service → cli → installer）；离线包用系统 `Compress-Archive` 生成；版本管理 Git，远程仓库与 Release 用 GitHub CLI（`gh`）；开发环境 Windows 10/11 x64 |
+| 互通数据格式 | 公式元数据写入图片 alt：`formula:v1:<base64(JSON{latex,fontSize,display})>`；行内公式用 `w:position`（半磅，负值下移）对齐正文基线；PNG 写 `pHYs` DPI 让 WPS 按自然尺寸显示 |
+
 ## 目录结构
 
 ```
