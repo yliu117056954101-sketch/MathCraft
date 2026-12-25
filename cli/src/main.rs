@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.6.3";
+const VERSION: &str = "1.6.4";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -59,12 +59,15 @@ fn run(args: &[String]) -> i32 {
         "insert" => cmd_insert(&a),
         "replace" => cmd_replace(&a),
         "list" | "formulas" => cmd_list(&a),
+        "redraw" => cmd_batch_redraw(&a),
+        "retex" => cmd_batch_retex(&a),
+        "tex2formula" => cmd_tex2formula(&a),
         "update" => cmd_update(&a),
         "fix-baseline" => cmd_fix_baseline(&a),
         "doctor" => cmd_doctor(&a),
         "pane" => cmd_pane(&a),
         _ => Err(format!(
-            "未知命令：{}（可用：list / insert / replace / render / fix-baseline / update / doctor / pane）",
+            "未知命令：{}（可用：list / insert / replace / redraw / retex / tex2formula / render / fix-baseline / update / doctor / pane）",
             cmd
         )),
     };
@@ -95,6 +98,12 @@ fn print_help() {
   mathcraft-cli replace --docx IN (--out OUT | --in-place) --latex NEW
                         (--index N | --match "旧LaTeX") [--size 12] [--display | --inline] [--no-baseline]
   mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display] [--svg]（--svg 输出矢量 SVG 到 --out）
+  mathcraft-cli redraw  --docx FILE (--out OUT.docx | --in-place) [--size N | --delta D] [--dry-run] [--no-baseline]
+                            批量重绘文档里所有公式（换字号/用当前引擎重排）；渲染失败的公式保留原图并列入 skipped（回退）
+  mathcraft-cli retex   --docx FILE (--out OUT.docx | --in-place) --find A --replace B [--dry-run]
+                            对全文公式的 LaTeX 做字面替换并重绘受影响公式（渲染失败保留原公式并列入 skipped）
+  mathcraft-cli tex2formula --docx FILE (--out OUT.docx | --in-place) [--size 12] [--dry-run]
+                            扫描正文文本里的 LaTeX 定界符（$…$ / $$…$$ / \(…\) / \[…\]）批量转成公式图片（同一 run 内）
   mathcraft-cli fix-baseline --docx IN (--out OUT | --in-place)
   mathcraft-cli update  [--check | --download | --install]
                         [--auto-check on|off] [--auto-download on|off] [--auto-install on|off]
@@ -2078,6 +2087,394 @@ fn cmd_replace(a: &Args) -> Result<Value, String> {
     }))
 }
 
+// ---------------- 文档级批量操作（redraw / retex / tex2formula） ----------------
+
+/// 输出文件约定：需要 --out OUT.docx 或 --in-place（--dry-run 时可不写盘）。
+fn require_out_or_inplace(a: &Args) -> Result<(bool, Option<&str>), String> {
+    let in_place = a.has("in-place");
+    let out = a.get("out");
+    if !in_place && out.is_none() && !a.has("dry-run") {
+        return Err("需要 --out OUT.docx（或 --in-place 原地修改；--dry-run 仅预检不写盘）".into());
+    }
+    Ok((in_place, out))
+}
+
+/// 批量重绘：按 --size / --delta 调整字号（默认保持原字号，用当前引擎重排）；
+/// 每个公式先渲染（预检），失败则保留原图并记入 skipped（回退）；成功才替换。
+fn cmd_batch_redraw(a: &Args) -> Result<Value, String> {
+    let docx_in = a.need("docx")?;
+    let (in_place, out) = require_out_or_inplace(a)?;
+    let dry_run = a.has("dry-run");
+    let size_opt: Option<f32> = match a.get("size") {
+        Some(_) => Some(a.size()?),
+        None => None,
+    };
+    let delta: i64 = match a.get("delta") {
+        Some(v) => v.parse::<i64>().map_err(|_| format!("--delta 需要整数，收到：{v}"))?,
+        None => 0,
+    };
+    let input = Path::new(docx_in);
+    let mut ctx = Ctx::load(input)?;
+    let hits = scan_formulas(&ctx.doc_xml);
+    let total = hits.len();
+    if total == 0 {
+        return Ok(json!({"ok": true, "action": "redraw", "total": 0, "redrawn": 0, "skipped": [], "skippedCount": 0, "dryRun": dry_run}));
+    }
+    let mut plan: Vec<Option<Rendered>> = (0..total).map(|_| None).collect();
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut new_sizes: Vec<i64> = Vec::with_capacity(total);
+    for (i, h) in hits.iter().enumerate() {
+        let ns = match size_opt {
+            Some(v) => v.round() as i64,
+            None => (h.size + delta).clamp(5, 96),
+        };
+        let ns = ns.clamp(5, 96);
+        new_sizes.push(ns);
+        match render_formula(&h.latex, ns as f32, h.display) {
+            Ok(mut r) => {
+                if a.has("no-baseline") {
+                    r.pos_half_pt = 0;
+                }
+                plan[i] = Some(r);
+            }
+            Err(e) => skipped.push(json!({"index": i, "latex": h.latex, "error": e})),
+        }
+    }
+    let mut redrawn = 0usize;
+    if !dry_run {
+        // 逆序替换，前面公式的字节偏移保持有效
+        for i in (0..total).rev() {
+            let Some(r) = plan[i].take() else { continue };
+            let h = &hits[i];
+            let ns = new_sizes[i];
+            let (rid, _media) = ctx.alloc_image(&r.png);
+            let id = ctx.next_docpr();
+            let alt = encode_alt(&h.latex, ns, h.display);
+            let new_run = build_run_xml(&rid, id, &r, &alt);
+            let old_rid = h.rid.clone().unwrap_or_default();
+            ctx.doc_xml.replace_range(h.run_start..h.run_end, &new_run);
+            ctx.release_rid_if_unused(&old_rid);
+            redrawn += 1;
+        }
+    } else {
+        redrawn = plan.iter().filter(|p| p.is_some()).count();
+    }
+    let written = if dry_run {
+        None
+    } else {
+        Some(ctx.save(input, out.map(Path::new), in_place)?.display().to_string())
+    };
+    Ok(json!({
+        "ok": true,
+        "action": "redraw",
+        "docx": written,
+        "dryRun": dry_run,
+        "total": total,
+        "redrawn": redrawn,
+        "skippedCount": skipped.len(),
+        "skipped": skipped,
+        "size": size_opt.map(|v| v as i64),
+        "delta": delta,
+        "formulaCount": if dry_run { total } else { scan_formulas(&ctx.doc_xml).len() },
+    }))
+}
+
+/// 批量改 LaTeX：对所有公式的 LaTeX 做字面替换 --find → --replace，重绘受影响公式；
+/// 渲染失败保留原公式并列入 skipped；未命中的公式不动。
+fn cmd_batch_retex(a: &Args) -> Result<Value, String> {
+    let docx_in = a.need("docx")?;
+    let (in_place, out) = require_out_or_inplace(a)?;
+    let dry_run = a.has("dry-run");
+    let find = a.need("find")?;
+    let repl = a.get("replace").unwrap_or("");
+    if find.is_empty() {
+        return Err("--find 不能为空".into());
+    }
+    let input = Path::new(docx_in);
+    let mut ctx = Ctx::load(input)?;
+    let hits = scan_formulas(&ctx.doc_xml);
+    let total = hits.len();
+    let mut plan: Vec<Option<(String, Rendered)>> = (0..total).map(|_| None).collect();
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut matched = 0usize;
+    for (i, h) in hits.iter().enumerate() {
+        if !h.latex.contains(find) {
+            continue;
+        }
+        matched += 1;
+        let new_latex = h.latex.replace(find, repl);
+        match render_formula(&new_latex, h.size.clamp(5, 96) as f32, h.display) {
+            Ok(r) => plan[i] = Some((new_latex, r)),
+            Err(e) => skipped.push(json!({"index": i, "latex": h.latex, "newLatex": new_latex, "error": e})),
+        }
+    }
+    let mut replaced = 0usize;
+    if !dry_run {
+        for i in (0..total).rev() {
+            let Some((new_latex, r)) = plan[i].take() else { continue };
+            let h = &hits[i];
+            let (rid, _media) = ctx.alloc_image(&r.png);
+            let id = ctx.next_docpr();
+            let alt = encode_alt(&new_latex, h.size.clamp(5, 96), h.display);
+            let new_run = build_run_xml(&rid, id, &r, &alt);
+            let old_rid = h.rid.clone().unwrap_or_default();
+            ctx.doc_xml.replace_range(h.run_start..h.run_end, &new_run);
+            ctx.release_rid_if_unused(&old_rid);
+            replaced += 1;
+        }
+    } else {
+        replaced = plan.iter().filter(|p| p.is_some()).count();
+    }
+    let written = if dry_run {
+        None
+    } else {
+        Some(ctx.save(input, out.map(Path::new), in_place)?.display().to_string())
+    };
+    Ok(json!({
+        "ok": true,
+        "action": "retex",
+        "docx": written,
+        "dryRun": dry_run,
+        "total": total,
+        "matched": matched,
+        "replaced": replaced,
+        "skippedCount": skipped.len(),
+        "skipped": skipped,
+        "find": find,
+        "replace": repl,
+        "formulaCount": if dry_run { total } else { scan_formulas(&ctx.doc_xml).len() },
+    }))
+}
+
+/// 正文文本里的 LaTeX 定界符片段：(起始字节, 结束字节, 内部 LaTeX, 是否行间)
+fn find_tex_segments(text: &str) -> Vec<(usize, usize, String, bool)> {
+    let b = text.as_bytes();
+    let mut out: Vec<(usize, usize, String, bool)> = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            let (close, display): (&str, bool) = match b[i + 1] {
+                b'(' => ("\\)", false),
+                b'[' => ("\\]", true),
+                _ => ("", false),
+            };
+            if !close.is_empty() {
+                if let Some(rel) = text[i + 2..].find(close) {
+                    let end = i + 2 + rel;
+                    if end > i + 2 {
+                        out.push((i, end + 2, text[i + 2..end].to_string(), display));
+                        i = end + 2;
+                        continue;
+                    }
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if b[i] == b'$' {
+            let is_dd = i + 1 < b.len() && b[i + 1] == b'$';
+            let need = if is_dd { "$$" } else { "$" };
+            let from = i + need.len();
+            if let Some(rel) = text[from..].find(need) {
+                let end = from + rel;
+                if end > from {
+                    out.push((i, end + need.len(), text[from..end].to_string(), is_dd));
+                    i = end + need.len();
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+struct TextRunInfo {
+    run_start: usize,
+    run_end: usize,
+    rpr: String,
+    text: String,
+}
+
+/// 找出「只含一个 w:t、且不含 drawing」的普通文本 run（用于 tex2formula 改写）
+fn scan_text_runs(xml: &str) -> Vec<TextRunInfo> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while let Some(p) = find_from(xml, i, "<w:r") {
+        let after = xml.as_bytes().get(p + 4).copied();
+        if !matches!(after, Some(b'>') | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n')) {
+            i = p + 4;
+            continue;
+        }
+        let Some(open_end) = tag_end(xml.as_bytes(), p + 1) else { break };
+        let open_end = open_end + 1;
+        let Some(rel_end) = xml[open_end..].find("</w:r>") else { break };
+        let run_end = open_end + rel_end + "</w:r>".len();
+        let block = &xml[p..run_end];
+        i = run_end;
+        if block.contains("<w:drawing") {
+            continue;
+        }
+        // 只处理恰好一个 <w:t ...>...</w:t> 的 run
+        let mut t_found: Option<(usize, usize, usize)> = None;
+        let mut k = 0usize;
+        let mut count = 0usize;
+        while let Some(tp) = find_from(block, k, "<w:t") {
+            let na = block.as_bytes().get(tp + 4).copied();
+            if !matches!(na, Some(b'>') | Some(b' ')) {
+                k = tp + 4;
+                continue;
+            }
+            count += 1;
+            if count == 1 {
+                if let Some(te) = tag_end(block.as_bytes(), tp + 1) {
+                    let content_start = te + 1;
+                    if let Some(ce) = block[content_start..].find("</w:t>") {
+                        t_found = Some((tp, content_start, content_start + ce));
+                    }
+                }
+            }
+            k = tp + 4;
+        }
+        if count != 1 {
+            continue;
+        }
+        let Some((t_tag_start, c_start, c_end)) = t_found else { continue };
+        let text = xml_unescape(&block[c_start..c_end]);
+        let rpr = block[open_end - p..t_tag_start].to_string();
+        out.push(TextRunInfo {
+            run_start: p,
+            run_end,
+            rpr,
+            text,
+        });
+    }
+    out
+}
+
+fn xml_escape_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// 扫描正文文本 run 里的 $…$ / $$…$$ / \(…\) / \[…\]，渲染成公式图片替换文本；
+/// 预检失败的片段保留原文（回退）并列入 skipped。
+fn cmd_tex2formula(a: &Args) -> Result<Value, String> {
+    let docx_in = a.need("docx")?;
+    let (in_place, out) = require_out_or_inplace(a)?;
+    let dry_run = a.has("dry-run");
+    let size = if a.get("size").is_some() { a.size()? } else { 12.0 };
+    let input = Path::new(docx_in);
+    let mut ctx = Ctx::load(input)?;
+
+    struct Edit {
+        run_start: usize,
+        run_end: usize,
+        segments: Vec<(usize, usize, String, bool)>,
+        text: String,
+        rpr: String,
+    }
+    let mut edits: Vec<Edit> = Vec::new();
+    for run in scan_text_runs(&ctx.doc_xml) {
+        if !run.text.contains('$') && !run.text.contains("\\(") && !run.text.contains("\\[") {
+            continue;
+        }
+        let segs = find_tex_segments(&run.text);
+        if segs.is_empty() {
+            continue;
+        }
+        edits.push(Edit {
+            run_start: run.run_start,
+            run_end: run.run_end,
+            segments: segs,
+            text: run.text,
+            rpr: run.rpr,
+        });
+    }
+    let mut converted = 0usize;
+    let mut segments_total = 0usize;
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+    for ed in &edits {
+        let mut xml = String::new();
+        let mut pos = 0usize; // 当前在 text 的字节位置
+        let mut emitted_formula = false;
+        for (s, e, raw_latex, display) in &ed.segments {
+            segments_total += 1;
+            let latex = raw_latex.trim().to_string();
+            // 预检：渲染失败的片段按原样文本保留（回退）
+            match render_formula(&latex, size, *display) {
+                Err(err) => {
+                    skipped.push(json!({"latex": raw_latex, "error": err}));
+                    continue;
+                }
+                Ok(mut r) => {
+                    if *s < pos {
+                        continue;
+                    }
+                    // 片段前的普通文本
+                    if *s > pos {
+                        let piece = &ed.text[pos..*s];
+                        if !piece.is_empty() {
+                            xml.push_str(&format!(
+                                "<w:r>{}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                                ed.rpr,
+                                xml_escape_text(piece)
+                            ));
+                        }
+                    }
+                    let (rid, _media) = ctx.alloc_image(&r.png);
+                    let id = ctx.next_docpr();
+                    let alt = encode_alt(&latex, size as i64, *display);
+                    if a.has("no-baseline") {
+                        r.pos_half_pt = 0;
+                    }
+                    xml.push_str(&build_run_xml(&rid, id, &r, &alt));
+                    pos = *e;
+                    emitted_formula = true;
+                    converted += 1;
+                }
+            }
+        }
+        if !emitted_formula {
+            continue;
+        }
+        if pos < ed.text.len() {
+            let tail = &ed.text[pos..];
+            if !tail.is_empty() {
+                xml.push_str(&format!(
+                    "<w:r>{}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                    ed.rpr,
+                    xml_escape_text(tail)
+                ));
+            }
+        }
+        replacements.push((ed.run_start, ed.run_end, xml));
+    }
+    if !dry_run {
+        // 逆序替换（run 范围来自原始 doc_xml，前面偏移保持不变）
+        for (s, e, xml) in replacements.into_iter().rev() {
+            ctx.doc_xml.replace_range(s..e, &xml);
+        }
+    }
+    let written = if dry_run {
+        None
+    } else {
+        Some(ctx.save(input, out.map(Path::new), in_place)?.display().to_string())
+    };
+    Ok(json!({
+        "ok": true,
+        "action": "tex2formula",
+        "docx": written,
+        "dryRun": dry_run,
+        "total": segments_total,
+        "converted": converted,
+        "skippedCount": skipped.len(),
+        "skipped": skipped,
+        "size": size as i64,
+        "formulaCount": scan_formulas(&ctx.doc_xml).len(),
+    }))
+}
+
 // ---------------- 文档公式基线自检（doctor --docx / list 共用，纯 XML 不渲染） ----------------
 
 #[derive(Default)]
@@ -2609,5 +3006,40 @@ mod tests {
         assert_eq!(run.matches(&format!("descr=\"{alt}\"")).count(), 2);
         assert_eq!(run.matches(&format!("title=\"{alt}\"")).count(), 2);
         assert!(run.contains(r#"<w:rPr><w:position w:val="-6"/></w:rPr>"#));
+    }
+
+    #[test]
+    fn tex_segments_find_basic() {
+        let s = "前 $a+b$ 中 $$x^2$$ 后 \\(y\\) 和 \\[z\\]";
+        let segs = find_tex_segments(s);
+        assert_eq!(segs.len(), 4, "{:?}", segs);
+        assert_eq!(segs[0].2, "a+b");
+        assert!(!segs[0].3);
+        assert_eq!(segs[1].2, "x^2");
+        assert!(segs[1].3);
+        assert_eq!(segs[2].2, "y");
+        assert!(!segs[2].3);
+        assert_eq!(segs[3].2, "z");
+        assert!(segs[3].3);
+        // 未闭合不产生片段
+        assert!(find_tex_segments("$abc").is_empty());
+        assert!(find_tex_segments("无公式").is_empty());
+    }
+
+    #[test]
+    fn scan_text_runs_only_plain_text() {
+        let xml = r#"<w:body><w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>前 $x$ 后</w:t></w:r><w:r><w:drawing/></w:r></w:p></w:body>"#;
+        let runs = scan_text_runs(xml);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "前 $x$ 后");
+        assert!(runs[0].rpr.contains("w:sz"));
+        // 含 drawing 的 run 与多 w:t 的 run 跳过
+        let xml2 = r#"<w:r><w:t>a</w:t><w:t>b</w:t></w:r>"#;
+        assert_eq!(scan_text_runs(xml2).len(), 0);
+    }
+
+    #[test]
+    fn xml_escape_text_escapes_markup() {
+        assert_eq!(xml_escape_text("a<b & c>d"), "a&lt;b &amp; c&gt;d");
     }
 }

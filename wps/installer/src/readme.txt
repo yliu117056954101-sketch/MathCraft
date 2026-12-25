@@ -1,5 +1,13 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.6.3 · Windows 64 位 · 离线安装包
+版本 1.6.4 · Windows 64 位 · 离线安装包
+
+1.6.4 更新要点（文档级批量操作：redraw / retex / tex2formula）
+  · redraw：批量重绘全文公式（--size N 统一字号 / --delta D 增减，默认保持字号用当前引擎重排）；
+    逐条预检渲染，失败保留原图并列入 skipped（回退）；--dry-run 只预检不写盘。
+  · retex：对全部公式 LaTeX 做字面替换（--find A --replace B）并重绘受影响公式，失败保留原公式。
+  · tex2formula：扫描正文文本里的 $…$ / $$…$$ / \(…\) / \[…\] 批量转成公式图片（同一 run 内；
+    默认字号 12，--size 可调；渲染失败的片段保留原文并列入 skipped）。
+  · 输出需 --out OUT.docx 或 --in-place（--dry-run 可不写）。
 
 1.6.3 更新要点（LaTeX 源码编辑器增强）
   · 语法高亮：命令（蓝）、花括号（棕）、^ _（紫）、数字（绿）、% 注释（灰）——高亮层叠在输入框下，输入仍原生。
@@ -493,8 +501,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.6.3 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.3。
+  update --skip 1.6.4 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.4。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
