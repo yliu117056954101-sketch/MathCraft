@@ -643,11 +643,12 @@
     const wpx = dv.getUint32(16);
     const hpx = dv.getUint32(20);
     const dataUrl = await blobToDataUrl(new Blob([png], { type: "image/png" }));
-    // 行内公式基线对齐：PNG 底边到公式基线的像素数 → 目标字号下的磅值（行间/关闭开关时不下移）
+    // 公式基线对齐（行内/行间都算；开关关闭时跳过）：PNG 底边到公式基线的像素数 → 目标字号下的磅值。
+    // 行间同样下移图片基线的意义：同段右侧手写编号/文字与公式基线对齐（否则编号会掉到公式下沿）。
     let belowBaselinePt = 0;
-    if (!state.display && baselineAlignEnabled()) {
+    if (baselineAlignEnabled()) {
       try {
-        const mt = eqx.renderMetrics(norm, 288, false);
+        const mt = eqx.renderMetrics(norm, 288, !!state.display);
         const px = Number(mt && mt.belowBaselinePx) || 0;
         belowBaselinePt = Math.round(((px * state.fontSize) / 288) * 100) / 100;
       } catch (e) { belowBaselinePt = 0; }

@@ -4,7 +4,7 @@
 //   2) 异常 WPS（设图片范围却把整篇正文一起下沉）：探测到扩散 → 回滚正文为 0、返回 false；
 //   3) sh.Range 异常（指向整篇）时忽略它，改用插入前光标位置的单字符范围；
 //   4) 找不到单字符插图范围时啥也不设、返回 false；
-//   5) 关闭基线（belowBaselinePt=0 / display）直接跳过；
+//   5) 关闭基线（belowBaselinePt=0）直接跳过；行间公式同样按 belowBaselinePt 下移；
 //   6) 整篇全变成 lower（Content 读回不是混合值）也能识别为扩散并回滚。
 import fs from 'fs';
 
@@ -114,7 +114,8 @@ try {
   // 5) 关闭/跳过
   e = makeEnv('clean');
   check((await e.bridge._applyBaseline(e.sh, { display: false, belowBaselinePt: 0 }, IMG_START)) === false, 'belowBaselinePt=0 跳过');
-  check((await e.bridge._applyBaseline(e.sh, { display: true, belowBaselinePt: 5 }, IMG_START)) === false, 'display 行间跳过');
+  ok = await e.bridge._applyBaseline(e.sh, { display: true, belowBaselinePt: 5 }, IMG_START);
+  check(ok === true && e.st.imagePos === -5 && e.st.globalPos === 0, 'display 行间同样按 below 下移（编号基线对齐）');
 
   // 6) 图片与正文一起被改（spillBoth）→ 探针/整篇检测到并回滚正文
   e = makeEnv('spillBoth');

@@ -15,16 +15,16 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
 const st = {
-  ok: true, current: '1.5.6', latest: '1.5.7', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.5.7（当前 v1.5.6）', wpsRunning: false, pendingInstall: false,
-  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.7',
+  ok: true, current: '1.5.7', latest: '1.5.8', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.5.8（当前 v1.5.7）', wpsRunning: false, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.8',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 1,
   lastRibbonRequestAt: 1790000000, addonRequestCount: 8, addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
 };
 const diag = {
-  ok: true, version: '1.5.6', addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
+  ok: true, version: '1.5.7', addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 1,
   wpsProcesses: [{ pid: 100, startedAt: 1789999500, hasWindow: true, residual: false },
                  { pid: 101, startedAt: 1789999000, hasWindow: false, residual: true }],
@@ -51,7 +51,7 @@ await page.route('**/update/**', async (route) => {
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
   }
   if (path === '/update/check') {
-    st.message = '发现新版本 v1.5.7（当前 v1.5.6）';
+    st.message = '发现新版本 v1.5.8（当前 v1.5.7）';
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
   }
   return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
@@ -73,7 +73,7 @@ await page.route('**/sys/uninstall', async (route) => {
 });
 
 await page.goto(PAGE_URL);
-await page.waitForFunction('document.getElementById("upCur").textContent === "v1.5.6"', null, { timeout: 8000 });
+await page.waitForFunction('document.getElementById("upCur").textContent === "v1.5.7"', null, { timeout: 8000 });
 await page.waitForTimeout(400);
 const init = await page.evaluate(() => ({
   title: document.title,
@@ -90,8 +90,8 @@ const init = await page.evaluate(() => ({
   pathOk: document.getElementById('pathInstall').textContent.includes('MathCraft'),
   overflowX: document.documentElement.scrollWidth > window.innerWidth,
 }));
-if (init.title !== 'MathCraft 管理 · v1.5.6') fail('title wrong: ' + init.title);
-if (init.cur !== 'v1.5.6' || init.latest !== 'v1.5.7' || !init.head.includes('发现新版本')) fail('version/status wrong: ' + JSON.stringify(init));
+if (init.title !== 'MathCraft 管理 · v1.5.7') fail('title wrong: ' + init.title);
+if (init.cur !== 'v1.5.7' || init.latest !== 'v1.5.8' || !init.head.includes('发现新版本')) fail('version/status wrong: ' + JSON.stringify(init));
 if (!init.ac || init.ad || init.ai || !init.bl) fail('toggle defaults wrong');
 if (init.addon !== '已加载' || !init.addonDesc.includes('WPS 进程 2 个') || !init.addonDesc.includes('疑似残留 1')) fail('diag badge wrong: ' + JSON.stringify(init));
 if (!init.pathOk || init.overflowX) fail('path/overflow wrong: ' + JSON.stringify(init));

@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.5.6";
+const VERSION: &str = "1.5.7";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -127,14 +127,14 @@ fn print_help() {
   · 表格：list 会列出表格内公式（inTable/row/col），replace 可按 index 或 match 替换表格内公式。
   · replace：--index N 按 list 的序号替换；--match 按旧公式 LaTeX 精确匹配第一个。
     新公式默认沿用旧公式的字号/行内行间，可用 --size / --display / --inline 覆盖。
-  · 写入 PNG 内嵌在 word/media/，alt 写 formula:v1:<base64 JSON>，行内公式只给公式图片所在 run 写
-    w:position（按基线深度下移），之后在 WPS 里单击公式仍可用 MathCraft 任务窗格编辑。
+  · 写入 PNG 内嵌在 word/media/，alt 写 formula:v1:<base64 JSON>；公式图片所在 run 按基线深度写
+    w:position（行内与正文对齐；行间让同段手写编号等文字与公式基线对齐），之后在 WPS 里单击公式仍可编辑。
     --no-baseline：不写 w:position（公式底部贴基线、略高；用于个别排版异常环境）。
   · fix-baseline：修复被旧版（≤1.4.1）编辑器误伤的行内基线残留——删除正文文字 run 与段落标记
     (w:pPr/w:rPr) 上被错写的 w:position，并按公式实际深度改正每个公式 run 的 w:position
-    （行间公式清掉 w:position）。建议先 --out 输出副本核对，再替换原文件。
+    （行内/行间都写；无基线偏移时清掉）。建议先 --out 输出副本核对，再替换原文件。
     输出 JSON 统计口径：formulaRunsFixed = 公式 run 的 w:position 实际被补写/改正的个数；
-    formulaRunsCleared = 行间公式被删除 position 的个数（原本就正确的公式 run 不动、不计数）；
+    formulaRunsCleared = 公式 run 的 position 被清空的个数（原本就正确的公式 run 不动、不计数）；
     removedPositions = 被删除的旧 w:position 标签总数（= 改正/清除的公式 run 旧标签 + 文字 run + 段落标记）；
     textRunsCleaned / paragraphMarksCleaned = 被清理的文字 run / 段落标记个数。
   · 成功输出一行 JSON；失败 stderr 报错并非 0 退出。"#
@@ -229,10 +229,12 @@ fn render_formula(latex: &str, size: f32, display: bool) -> Result<Rendered, Str
     let width_pt = img.width as f32 * size / PX_PER_EM;
     let height_pt = img.height as f32 * size / PX_PER_EM;
     let below_pt = img.below_baseline_px * size / PX_PER_EM;
-    // 行内公式：图片底边默认坐在正文基线上，要按“底边到公式基线的距离”下移。
+    // 图片底边默认坐在段落基线上，要按“底边到公式基线的距离”下移，公式基线才与段落文字基线对齐：
+    // - 行内：与正文文字对齐；
+    // - 行间：同段右侧手写编号等文字与公式基线对齐（图片底边不再当基线，否则编号会掉到公式下沿）。
     // WPS/Word 的字符位置 w:position 以半磅存储；这里用整数磅（四舍五入），与编辑器一致。
     let mut pos_half_pt = 0i64;
-    if !display && below_pt >= 0.5 {
+    if below_pt >= 0.5 {
         pos_half_pt = -2 * (below_pt.round() as i64);
     }
     let dpi = PX_PER_EM * 72.0 / size.max(1.0);
@@ -2043,11 +2045,8 @@ fn fix_baseline_xml(xml: &str) -> Result<(String, FixStats), String> {
         }
         let size = h.size.clamp(5, 96) as f32;
         let r = render_formula(&h.latex, size, h.display)?;
-        let expected = if h.display || r.pos_half_pt == 0 {
-            None
-        } else {
-            Some(r.pos_half_pt)
-        };
+        // 行内与行间都按 belowBaselinePt 写 w:position（行间用于与同段手写编号对齐基线）
+        let expected = if r.pos_half_pt == 0 { None } else { Some(r.pos_half_pt) };
         let run = &xml[h.run_start..h.run_end];
         let old_pos = find_position(run);
         // 只有「旧值 ≠ 期望值」才改公式 run：本来已经正确的（如 -10 对 -10）原样保留，
@@ -2211,14 +2210,21 @@ mod tests {
     }
 
     #[test]
-    fn fix_baseline_display_formula_clears_position() {
-        // 行间公式不应有 w:position（旧版误写时也要清掉）
+    fn fix_baseline_display_formula_gets_position() {
+        // 行间公式同样按 belowBaselinePt 写 w:position（1.5.7 起）：让同段右侧手写编号等文字与公式基线对齐
+        // \frac{a}{b}+\sqrt{x}+1 @12pt display：belowBaselinePt=8.91 → -9pt → -18 半磅
         let xml = polluted_doc(r"\frac{a}{b}+\sqrt{x}+1", 12, true);
         let (fixed, st) = fix_baseline_xml(&xml).unwrap();
-        assert_eq!(st.formula_fixed, 0);
-        assert_eq!(st.formula_cleared, 0); // 公式 run 本来就没有 position，无需 clear
-        assert!(fixed.contains(r#"<w:r><w:drawing>"#));
-        assert!(!fixed.contains("w:position"));
+        assert_eq!(st.formulas, 1);
+        assert_eq!(st.formula_fixed, 1);
+        assert_eq!(st.formula_cleared, 0);
+        assert!(fixed.contains(r#"<w:r><w:rPr><w:position w:val="-18"/></w:rPr><w:drawing>"#));
+        assert_eq!(fixed.matches("w:position").count(), 1);
+        // 幂等
+        let (again, st2) = fix_baseline_xml(&fixed).unwrap();
+        assert_eq!(again, fixed);
+        assert_eq!(st2.formula_fixed, 0);
+        assert_eq!(st2.removed_positions, 0);
     }
 
     #[test]

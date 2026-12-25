@@ -339,8 +339,8 @@
       return sh;
     }
 
-    /** 行内公式基线对齐：只给「插图所在的那一个字符」设 Font.Position（磅，负值=下移），
-     *  即 -round(belowBaselinePt)；display 行间公式不处理。
+    /** 公式基线对齐（行内/行间）：只给「插图所在的那一个字符」设 Font.Position（磅，负值=下移），
+     *  即 -round(belowBaselinePt)；行间同样处理，便于同段手写编号与公式基线对齐。
      *
      * 兼容性（1.4.2 起）：部分 WPS 环境里直接改 sh.Range.Font.Position（或 sh.Select() 后改
      * Selection.Font.Position）会把字符位置应用到整篇正文和段落标记上，导致正文文字整体下沉、
@@ -351,7 +351,7 @@
      *      一旦发现扩散，立刻把整篇字符位置回滚为 0 并放弃本次下移（公式略高好过把文档改坏）。 */
     async _applyBaseline(sh, f, caret) {
       const pt = Number(f.belowBaselinePt);
-      if (f.display || !isFinite(pt) || pt < 0.5) return false;
+      if (!isFinite(pt) || pt < 0.5) return false;
       const lower = -Math.round(pt);
       const doc = this._activeDoc();
       if (!doc) return false;
@@ -404,7 +404,7 @@
         if (r) add(mk("shRange", Number(r.Start), Number(r.End)));
       } catch (e) {}
       if (!cands.length) {
-        console.warn("MathCraft: 行内公式基线未下移（找不到单字符插图范围）", pt);
+        console.warn("MathCraft: 公式基线未下移（找不到单字符插图范围）", pt);
         return false;
       }
       // 防扩散探针：插入点左侧正文文字的字符位置（设置前后应保持不变）
@@ -420,7 +420,7 @@
       } catch (e) {}
       const rollback = (why) => {
         try { doc.Content.Font.Position = 0; } catch (e) {}
-        console.warn("MathCraft: 行内公式基线对齐被 WPS 扩散到正文，已回滚字符位置（" + why + "）", pt);
+        console.warn("MathCraft: 公式基线对齐被 WPS 扩散到正文，已回滚字符位置（" + why + "）", pt);
       };
       for (const c of cands) {
         let back = null;
@@ -451,7 +451,7 @@
         }
         if (back === lower) return true;
       }
-      console.warn("MathCraft: 行内公式基线未下移（Font.Position 不可用或未生效）", pt);
+      console.warn("MathCraft: 公式基线未下移（Font.Position 不可用或未生效）", pt);
       return false;
     }
 

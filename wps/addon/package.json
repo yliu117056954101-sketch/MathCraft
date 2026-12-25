@@ -1,7 +1,7 @@
 {
   "name": "MathCraftWps",
   "addonType": "wps",
-  "version": "1.5.6",
+  "version": "1.5.7",
   "description": "MathCraft 公式编辑器 WPS 加载项",
   "private": true
 }
