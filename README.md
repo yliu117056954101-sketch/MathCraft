@@ -99,7 +99,21 @@ MathCraft/
 把下面整段直接复制给另一台 Windows 电脑上的 AI agent（能执行命令行/下载文件即可）：
 
 ```text
-请帮我在这台 Windows 电脑上安装 MathCraft 1.3.1（WPS 文字公式编辑器加载项）。步骤：1）确认已安装 WPS 文字；2）彻底结束所有 WPS 进程（wps.exe、wpscloudsvr.exe、promecefpluginhost.exe，可用 taskkill /F /IM xxx /T 或提示用户手动退出）；3）从 https://github.com/yliu117056954101-sketch/MathCraft/releases/download/v1.3.1/MathCraft-Setup-1.3.1.exe 下载安装包到本地（若下载失败，打开 https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.3.1 手动获取，或下 MathCraft-1.3.1-offline.zip 解压出 exe、mathcraft-cli.exe 和使用说明）；4）运行 MathCraft-Setup-1.3.1.exe --silent 静默安装（也可去掉 --silent 双击走图形界面），等待约 10 秒；5）验证：curl http://127.0.0.1:8799/health 返回 {"ok":true,"name":"MathCraft",...}；确认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe 存在且 --version 输出 mathcraft-cli 1.3.1；%APPDATA%\kingsoft\wps\jsaddons\publish.xml 含 MathCraftWps；6）验证通过后启动 WPS 文字，若弹出加载项信任提示选择信任/允许，确认功能区出现「MathCraft」选项卡、点「插入/编辑公式」能打开任务窗格（标题含 v1.3.1）。如果失败，把报错输出和 %LOCALAPPDATA%\MathCraft\service.log 末尾 20 行发给我。
+请帮我在这台 Windows 电脑上安装 MathCraft 1.3.1（WPS 文字公式编辑器加载项）。步骤：
+1）确认已安装 WPS 文字；
+2）彻底结束所有 WPS 进程（wps.exe、wpscloudsvr.exe、promecefpluginhost.exe，
+   可用 taskkill /F /IM xxx /T，或提示用户手动退出）；
+3）打开 Release 页下载安装包：
+   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.3.1
+   下载 MathCraft-Setup-1.3.1.exe（或 MathCraft-1.3.1-offline.zip 解压出 exe、CLI 和使用说明）；
+4）运行 MathCraft-Setup-1.3.1.exe --silent 静默安装（也可去掉 --silent 双击走图形界面），
+   等待约 10 秒；
+5）验证：curl http://127.0.0.1:8799/health 返回 {"ok":true,"name":"MathCraft",...}；
+   确认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.3.1；
+   确认 %APPDATA%\kingsoft\wps\jsaddons\publish.xml 含 MathCraftWps；
+6）启动 WPS 文字，若弹出加载项信任提示选信任/允许；确认功能区出现「MathCraft」选项卡，
+   点「插入/编辑公式」能打开任务窗格（标题含 v1.3.1）。
+如果失败，把报错输出和 %LOCALAPPDATA%\MathCraft\service.log 末尾 20 行发给我。
 ```
 
 - 安装包在公开 Release 里，下载无需 GitHub 登录；首次打开 WPS 若弹「加载项信任」选信任/允许即可。
