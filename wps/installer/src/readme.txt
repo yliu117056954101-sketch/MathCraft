@@ -1,7 +1,20 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.5.0 · Windows 64 位 · 离线安装包
+版本 1.5.1 · Windows 64 位 · 离线安装包
 
-1.5.0 更新要点（桌面管理端：托盘 + 管理界面 + 桌面快捷方式）
+1.5.1 更新要点（修复普通上下标垂直位置：下标不再沉到基线下、上标不再悬空）
+  · 修正引擎 engine/src/layout.rs 普通侧上下标的垂直定位：旧实现把上下标强制夹在 base 包围盒之外
+    （另加 0.08em 间隙），导致下标整枚掉到基线以下、上标整枚悬在字母顶之上，行内公式还会把正文行高顶高；
+    现按 OpenType MATH / TeX 规则允许上下标与 base 垂直重叠，使用字体的 SuperscriptShiftUp(Cramped)、
+    SuperscriptBaselineDropMax、SuperscriptBottomMin、SubscriptShiftDown、SubscriptBaselineDropMin、
+    SubscriptTopMax 常量。
+  · 实测 12pt：C_1 下标底由基线下方 6.54pt 回到 2.96pt（belowBaselinePt 7.33→3.50，height 16.29→12.46），
+    行内图片 w:position 由 -14 回到 -6；C^1 高度 16.29→12.33；A_{ij} / p_i / \sum_{i=1}^n / \lim_{x\to0}
+    同步修正；8/12/18/24pt 等比一致。
+  · 已有文档里的公式：保存后重新单击公式并点「确定」即可按新排版刷新（行内图片的 w:position 也会重算）；
+    批量处理可用 mathcraft-cli replace / fix-baseline。
+  · 新增回归测试 tools/script_metrics_test.mjs。
+
+1.5.1 更新要点（桌面管理端：托盘 + 管理界面 + 桌面快捷方式）
   · 新增托盘程序 mathcraft-tray.exe（随登录自启，纯 Win32、无额外运行库）：
     - 双击托盘图标或桌面/开始菜单「MathCraft」快捷方式 → 打开管理界面；
     - 右键菜单：打开管理界面 / 打开公式编辑器（独立预览）/ 检查更新… / 诊断与日志 /
@@ -123,7 +136,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 1.3.3 更新要点
   · 新增系统卸载入口：Windows「设置 → 应用 → 已安装的应用」中出现「MathCraft 公式编辑器」，
     可直接点卸载（当前用户级，无需管理员）；卸载会停服务、删开机自启、清 publish.xml 条目、删安装目录
-  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.5.0.exe --uninstall 仍可用
+  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.5.1.exe --uninstall 仍可用
   · 升级安装时自动清理安装目录里旧版本安装器副本（MathCraft-Setup-1.x.exe），不再越攒越多
 
 1.3.2 更新要点
@@ -156,7 +169,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.5.0.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.5.1.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -180,7 +193,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.5.0.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.5.1.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -232,7 +245,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 方式一（推荐）：Windows「设置 → 应用 → 已安装的应用」里找到「MathCraft 公式编辑器」→ 卸载。
   也可以在「控制面板 → 程序和功能」里找到它（当前用户安装，无需管理员）。
 方式二：运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd。
-方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.5.0.exe --uninstall
+方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.5.1.exe --uninstall
   （加 --silent 可静默卸载）。
 · 卸载会：停止本地服务（8799）、删除开机自启项、从 publish.xml 移除 MathCraftWps、
   注销系统卸载入口、删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
@@ -296,8 +309,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.5.0 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.0。
+  update --skip 1.5.1 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.1。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
@@ -316,7 +329,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
   或查看 %LOCALAPPDATA%\MathCraft\service.log 里带 [update] 的最近几行；
   常见原因是这台机器只能经代理访问 GitHub——把代理配到 Windows「Internet 选项」或
   HTTPS_PROXY 环境变量后重启服务（或重开 WPS）再试即可。
-· 任务窗格较窄时标题只显示「公式编辑器 v1.5.0」：鼠标悬停标题可看完整标题；版本徽标始终可见。
+· 任务窗格较窄时标题只显示「公式编辑器 v1.5.1」：鼠标悬停标题可看完整标题；版本徽标始终可见。
 · 行内公式偏高/偏低，或旧版（≤1.4.1）把正文文字整体下沉了：
   - 被旧版污染的文档用 mathcraft-cli fix-baseline 一键清理（见 1.4.2 更新要点），或在 WPS 里
     Ctrl+A →「字体」→「字符间距」→ 位置「标准」清除；已有公式保存后重新单击→确定一次会按新规则写位置；

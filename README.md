@@ -5,7 +5,7 @@ MathCraft 是一个本地离线的公式编辑器：**LaTeX 源码输入 + 实�
 
 - 引擎内核（`engine/`）是纯 Rust 的 `eqx` crate：LaTeX 子集解析 → 排版 → 渲染 PNG；可被其它外壳复用。
 - WPS 版外壳在 `wps/`：`eqx → WASM`、任务窗格网页、管理页、本地服务（127.0.0.1:8799）、托盘程序（`wps/tray`）、离线安装器。
-- 当前版本：**1.5.0**（`v1.5.0` tag）。
+- 当前版本：**1.5.1**（`v1.5.1` tag）。
 - **PES 绑定**：`project-id: 1512b8`（本地专家库 `1512b8-MathCraft`，一项目一专家）。
 
 ## 背景：为什么会有 MathCraft
@@ -88,13 +88,13 @@ MathCraft/
 
 ## 安装 / 卸载
 
-- 安装（先完全退出 WPS）：`MathCraft-Setup-1.5.0.exe`（静默：`--silent`）。
+- 安装（先完全退出 WPS）：`MathCraft-Setup-1.5.1.exe`（静默：`--silent`）。
   - 解到 `%LOCALAPPDATA%\MathCraft`；写 `%APPDATA%\kingsoft\wps\jsaddons\publish.xml`（加载项名 `MathCraftWps`，旧条目清掉）；
   - 注册开机自启 `HKCU\...\Run\MathCraftService`；拉起本地服务 8799；开启 WPS 文字「显示功能区分组名」（保证自定义选项卡与内置选项卡等高）。
 - 卸载（任一方式）：
   - **Windows 设置 → 应用 → 已安装的应用 → MathCraft 公式编辑器 → 卸载**（安装器已登记当前用户的卸载入口，无需管理员）；
   - 运行 `%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd`；
-  - 或 `MathCraft-Setup-1.5.0.exe --uninstall`（静默加 `--silent`）。
+  - 或 `MathCraft-Setup-1.5.1.exe --uninstall`（静默加 `--silent`）。
   卸载会停止 8799 服务、删开机自启 `MathCraftService`、从 `publish.xml` 移除 `MathCraftWps`、注销卸载入口并删除 `%LOCALAPPDATA%\MathCraft`；WPS 下次打开不再加载 MathCraft。
 - 浏览器本地预览（不需要 WPS）：
   ```bash
@@ -108,22 +108,22 @@ MathCraft/
 把下面整段直接复制给另一台 Windows 电脑上的 AI agent（能执行命令行/下载文件即可）：
 
 ```text
-请帮我在这台 Windows 电脑上安装 MathCraft 1.5.0（WPS 文字公式编辑器加载项）。步骤：
+请帮我在这台 Windows 电脑上安装 MathCraft 1.5.1（WPS 文字公式编辑器加载项）。步骤：
 1）确认已安装 WPS 文字；
 2）彻底结束所有 WPS 进程（wps.exe、wpscloudsvr.exe、promecefpluginhost.exe，
    可用 taskkill /F /IM xxx /T，或提示用户手动退出；wpscloudsvr 可能被守护进程再次拉起，
    稍等几秒再结束一次并确认进程已清零；若 WPS 里有未保存文档请先提醒用户保存）；
 3）打开 Release 页下载安装包：
-   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.0
-   下载 MathCraft-Setup-1.5.0.exe（或 MathCraft-1.5.0-offline.zip 解压出 exe、CLI 和使用说明）；
-4）运行 MathCraft-Setup-1.5.0.exe --silent 静默安装（也可去掉 --silent 双击走图形界面），
+   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.1
+   下载 MathCraft-Setup-1.5.1.exe（或 MathCraft-1.5.1-offline.zip 解压出 exe、CLI 和使用说明）；
+4）运行 MathCraft-Setup-1.5.1.exe --silent 静默安装（也可去掉 --silent 双击走图形界面），
    等待约 10 秒；
 5）验证：curl http://127.0.0.1:8799/health 返回 {"ok":true,"name":"MathCraft",...}；
-   确认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.5.0；
+   确认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.5.1；
    确认 %APPDATA%\kingsoft\wps\jsaddons\publish.xml 含 MathCraftWps；
 6）启动 WPS 文字，若弹出加载项信任提示选信任/允许（对话框默认按钮就是「确定」，按 Enter 即可）；
    若功能区还没出现「MathCraft」选项卡，完全退出 WPS 后重新打开一次文档；
-   确认功能区出现「MathCraft」选项卡，点「插入/编辑公式」能打开任务窗格（标题含 v1.5.0）。
+   确认功能区出现「MathCraft」选项卡，点「插入/编辑公式」能打开任务窗格（标题含 v1.5.1）。
 如果失败，把报错输出和 %LOCALAPPDATA%\MathCraft\service.log 末尾 20 行发给我。
 ```
 
@@ -147,6 +147,7 @@ node title_bar_test.mjs         # Playwright：290–400px 窄窗格下顶栏版
 node baseline_safety_test.mjs   # 纯 Node 假 WPS：行内基线只改图片单字符范围；WPS 扩散时自动回滚正文
 node font_follow_test.mjs       # 纯 Node 假 WPS：跟随段落字号取值（10.5pt/混合选区/前后字符/段落/样式回退）
 node manage_ui_test.mjs         # Playwright：管理界面（版本/更新开关/诊断/欢迎页/卸载确认/窄屏）
+node script_metrics_test.mjs    # 普通侧上下标垂直定位回归（CLI render 指标：below/height/position 与字号等比）
 ```
 
 真机验证：`tools/wpsgui.py` 提供窗口定位/点击/截图辅助，配合 `os.startfile` 打开测试文档
@@ -161,6 +162,20 @@ node manage_ui_test.mjs         # Playwright：管理界面（版本/更新开�
 - 安装器：桌面 `MathCraft.lnk` + 开始菜单 `MathCraft\MathCraft.lnk`（target 为 `mathcraft-tray.exe --manage`，图标 `addon\images\mathcraft.ico`），HKCU Run 增加 `MathCraftTray`；更新/卸载先结束托盘；卸载删除快捷方式与托盘自启；安装完成自动拉起托盘。
 - 服务新增：`GET /diag/zip`（调 `mathcraft-cli doctor --zip` 返回诊断包附件）、`POST /sys/uninstall`（需请求头 `X-MathCraft-Action: confirm`）。
 - 局限：独立公式编辑器仍只是浏览器/应用窗口里的预览与排版（不能写回 WPS 文档）；托盘「退出」不停止后台服务（WPS 加载项与自动更新继续工作）。
+
+## 普通上下标垂直定位（1.5.1 修正）
+
+1.5.0 及之前的 `engine/src/layout.rs` 普通侧上下标分支把 script 强制夹在 base 包围盒之外（另加 0.08em 间隙），导致下标整枚沉到基线以下、上标整枚悬在字母顶之上，带下标的行内公式还会把正文行高顶高（12pt `C_1` 的 `belowBaselinePt` 达 7.33、`heightPt` 16.29、行内 `w:position=-14`）。
+
+1.5.1 起按 OpenType MATH / TeX 规则允许上下标与 base 在垂直方向重叠，使用字体的 `SuperscriptShiftUp`（cramped 用 `SuperscriptShiftUpCramped`）、`SuperscriptBaselineDropMax`、`SuperscriptBottomMin`、`SubscriptShiftDown`、`SubscriptBaselineDropMin`、`SubscriptTopMax` 常量：
+
+- 上标：`y = max(SuperscriptShiftUp·sz, base.ascent − SuperscriptBaselineDropMax·sz, SuperscriptBottomMin·sz + sup.descent)`；
+- 下标：`y = min(−SubscriptShiftDown·sz, −(base.descent + SubscriptBaselineDropMin·sz), SubscriptTopMax·sz − sub.ascent)`；
+- 同时存在上下标时的 `SubSuperscriptGapMin` 间距调整保留。
+
+实测（12pt，Latin Modern Math）：`C_1` below 7.33→3.50pt（0.292em）、height 16.29→12.46pt、position −14→−6；`C^1` height 16.29→12.33pt；`A_{ij}` below 8.74→5.20pt；`p_i` 9.45→5.32pt（descender 自动加深，符合 `SubscriptBaselineDropMin`）；`\sum_{i=1}^n` 10.15→6.00pt；`\lim_{x\to0}` 7.26→3.67pt；8/12/18/24pt 等比一致。回归测试：`tools/script_metrics_test.mjs`。
+
+已有文档里的公式不会自动变：保存后重新单击公式并点「确定」即按新排版重渲染并重算行内 `w:position`；批量处理见 `mathcraft-cli replace` / `fix-baseline`。
 
 ## 加载诊断与独立入口（1.4.5 起，应对 WPS 选项卡偶发不显示）
 
@@ -189,7 +204,7 @@ WPS 的 Web 加载项按需异步挂载：残留旧 `wps.exe`（尤其无窗口�
 - 联网（1.4.1 起）：不调用外部 `curl.exe`，用内置 HTTPS 客户端依次尝试 **直连 → 环境代理**（`HTTPS_PROXY`/`ALL_PROXY` 等）**→ 系统代理**（Windows「Internet 选项」`ProxyEnable`/`ProxyServer`），任一可用即成功并记忆该方式。全部失败时面板 `message` 会列出每种方式各自的原因（例如直连超时、某代理连不上、环境代理变量无法解析），完整记录写入 `service.log`。
 - 服务接口：`GET /update/status`、`POST /update/config|check|download|install`；设置存 `%LOCALAPPDATA%\MathCraft\update.json`，安装包存 `updates\`。
 - CLI：`mathcraft-cli update`（状态）、`update --check|--download|--install`、`update --auto-check on|off --auto-download on|off --auto-install on|off`、`--skip VER / --clear-skip`。
-- 注意：从 1.3.3 及更早版本升级，需先手动安装一次 1.5.0（旧版无更新接口）；1.4.0 若有更新检查报 `curl 退出码 5` 的环境问题、或 ≤1.4.1 曾被行内基线的 `w:position` 残留影响，也直接手动装 1.5.0 即可。需要能访问 GitHub（或其可用代理）。
+- 注意：从 1.3.3 及更早版本升级，需先手动安装一次 1.5.1（旧版无更新接口）；1.4.0 若有更新检查报 `curl 退出码 5` 的环境问题、或 ≤1.4.1 曾被行内基线的 `w:position` 残留影响，也直接手动装 1.5.1 即可。需要能访问 GitHub（或其可用代理）。
 
 ## 无窗口写入：mathcraft-cli（给 agent / 自动化）
 
@@ -225,4 +240,4 @@ mathcraft-cli render  --latex "x^2+y^2" --out f.png
 ## 版本约定
 
 - 版本号三处同步：`wps/installer/Cargo.toml`、`wps/service/Cargo.toml`、`wps/addon/package.json`（以及窗格标题/安装器 `VERSION`）。
-- 每次发版：改版本 → `tools\build-wps.ps1` → 打 zip → commit + tag（如 `v1.5.0`）。
+- 每次发版：改版本 → `tools\build-wps.ps1` → 打 zip → commit + tag（如 `v1.5.1`）。

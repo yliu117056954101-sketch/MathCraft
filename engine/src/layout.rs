@@ -768,20 +768,31 @@ fn layout_script(base: &Node, sub: Option<&Node>, sup: Option<&Node>, font: &Fon
         return out;
     }
 
-    // 普通侧上下标
     let sup_box = sup.map(|n| layout(n, font, Style { display: false, size: script_size, cramped: true }));
     let sub_box = sub.map(|n| layout(n, font, Style { display: false, size: script_size, cramped: false }));
 
-    let mut y_sup = c.sup_shift_up * sz;
+    // 普通侧上下标：按 OpenType MATH / TeX 规则，允许上下标与 base 在垂直方向重叠。
+    // 上标：基础抬升 SuperscriptShiftUp（cramped 用 Cramped 版）；base 高时上标基线最多下沉
+    //   SuperscriptBaselineDropMax（相对 base 顶）；上标底不低于 SuperscriptBottomMin。
+    // 下标：基础下沉 SubscriptShiftDown；base 有 descender 时下标基线至少再下沉
+    //   SubscriptBaselineDropMin（相对 base 底）；下标顶不高于 SubscriptTopMax。
+    // 旧实现对 script 强制夹在 base 包围盒外（+0.08em 间隙），导致下标整枚沉到基线下、
+    // 上标悬在 base 顶之上，行内公式高度虚高、w:position 下移过多。
+    let mut y_sup = if style.cramped {
+        c.sup_shift_up_cramped * sz
+    } else {
+        c.sup_shift_up * sz
+    };
     let mut y_sub = -c.sub_shift_down * sz;
     if let Some(sb) = &sup_box {
-        y_sup = y_sup.max(base_box.ascent + 0.08 * sz + sb.descent);
-        if style.cramped {
-            y_sup = y_sup.min(c.sup_shift_up_cramped * sz * 1.6 + 0.1 * sz).max(base_box.ascent - c.sup_baseline_drop_max * sz + 0.1 * sz);
-        }
+        y_sup = y_sup
+            .max(base_box.ascent - c.sup_baseline_drop_max * sz)
+            .max(c.sup_bottom_min * sz + sb.descent);
     }
     if let Some(sb) = &sub_box {
-        y_sub = y_sub.min(-(base_box.descent + 0.08 * sz + sb.ascent));
+        y_sub = y_sub
+            .min(-(base_box.descent + c.sub_baseline_drop_min * sz))
+            .min(c.sub_top_max * sz - sb.ascent);
     }
     if let (Some(sup_b), Some(sub_b)) = (&sup_box, &sub_box) {
         let gap = (y_sup - sup_b.descent) - (y_sub + sub_b.ascent);
