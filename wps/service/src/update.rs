@@ -1238,7 +1238,8 @@ fn status_json() -> String {
     };
     let has_update = newer(&latest, CURRENT);
     let skipped = has_update && cfg.skip_version == latest;
-    let downloaded = is_downloaded(&base, &latest);
+    // 已是最新版本（无可用更新）时 downloaded 恒为 false：旧版本留下的更新包文件不再算「已校验/可更新」
+    let downloaded = has_update && is_downloaded(&base, &latest);
     // 历史遗留的 pendingInstall（例如旧版卡在「等待退出 WPS」后直接覆盖装了新版）在已无更新时不再生效
     let pending_install = cfg.pending_install && has_update;
     let release_url = if !r.release_url.is_empty() {
@@ -1468,7 +1469,12 @@ pub fn handle(method: &str, path: &str, body: &str) -> Option<(u16, String)> {
         }
         ("POST", "/update/install") => {
             if let Err(e) = do_install(&base) {
-                set_error("install", &e);
+                if e.contains("当前已是最新版本") {
+                    // 已是最新版本时点「立即更新」不算安装失败：回到空闲并提示已是最新
+                    set_status("idle", &e);
+                } else {
+                    set_error("install", &e);
+                }
             }
             Some((200, status_json()))
         }

@@ -1122,6 +1122,8 @@
     if (d.current) UP.lastCurrent = d.current;
     const errKind = d.errorKind || "";
     const checkFailed = d.status === "error" && errKind === "check";
+    // 已是最新版本（无可用更新）时，残留的「安装失败」错误与「更新包已校验」不再作为主状态显示
+    const staleInstall = !d.hasUpdate && d.status === "error" && errKind === "install";
     $("upCur").textContent = d.current ? "v" + d.current : "—";
     $("upLatest").textContent = d.latest ? ("v" + d.latest + (checkFailed ? "（缓存）" : "")) : "—";
     let msg = d.message || "";
@@ -1132,8 +1134,8 @@
     $("upMsg").textContent = msg;
     upRenderProgress(d);
     const stMap = { idle: "空闲", checking: "正在检查…", downloading: "正在下载…", downloaded: "已下载", installing: "正在安装…", error: "出错" };
-    let state = d.status === "error" ? errKindLabel(errKind) : (stMap[d.status] || d.status || "空闲");
-    if (d.downloaded) state += " · 更新包已校验";
+    let state = staleInstall ? "已是最新版本" : (d.status === "error" ? errKindLabel(errKind) : (stMap[d.status] || d.status || "空闲"));
+    if (d.downloaded && d.hasUpdate) state += " · 更新包已校验";
     if (d.skipped) state += " · 已跳过 v" + d.latest;
     if (d.pendingInstall) state += " · 等待退出 WPS 后安装";
     $("upState").textContent = state;
@@ -1145,7 +1147,7 @@
     const dis = !!UP.busy || working;
     $("upCheck").disabled = dis;
     $("upDownload").disabled = dis || !d.hasUpdate || d.downloaded || d.skipped || checkFailed;
-    $("upInstall").disabled = dis || !d.downloaded || d.status === "installing" || checkFailed;
+    $("upInstall").disabled = dis || !d.hasUpdate || !d.downloaded || d.status === "installing" || checkFailed;
     $("upSkip").hidden = !d.hasUpdate || d.skipped;
     $("upUnskip").hidden = !d.hasUpdate || !d.skipped;
     $("upSkip").disabled = dis || checkFailed;
@@ -1161,10 +1163,10 @@
     const tip = $("upTip");
     if (d.pendingInstall) tip.textContent = "已计划更新：请保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后自动安装；若退出后未自动开始（例如仍有残留进程），可直接再点「立即更新」。";
     else if (d.status === "installing") tip.textContent = "正在安装更新，请稍候；完成后重新打开 WPS。";
-    else if (d.status === "error" && errKind === "install") tip.textContent = "上次更新未完成：请按上方提示手动运行 updates 文件夹里的安装包（--silent 或双击），完成后重新打开面板；也可再点「立即更新」重试。";
+    else if (d.status === "error" && errKind === "install" && d.hasUpdate) tip.textContent = "上次更新未完成：请按上方提示手动运行 updates 文件夹里的安装包（--silent 或双击），完成后重新打开面板；也可再点「立即更新」重试。";
     else if (d.status === "error" && errKind === "download") tip.textContent = "下载更新失败：请检查网络/代理后重试「下载更新」；不影响已安装版本与文档。";
     else if (d.status === "error" && errKind === "check") tip.textContent = "检查更新失败（GitHub API 限流或网络不通时会出现）：不代表已是最新版本，请稍后重试；不影响已安装版本与文档。";
-    else if (d.status === "error") tip.textContent = "操作失败：请查看上方提示后重试；不影响已安装版本与文档。";
+    else if (d.status === "error" && !staleInstall) tip.textContent = "操作失败：请查看上方提示后重试；不影响已安装版本与文档。";
     else if (d.downloaded && d.hasUpdate) tip.textContent = "更新包已下载并校验。点「立即更新」：若 WPS 正在运行会先记下计划，退出 WPS 后自动安装。";
     else if (d.wpsRunning && d.hasUpdate) tip.textContent = "WPS 正在运行：安装更新需先保存文档并完全退出 WPS（不会强制关闭 WPS）。";
     else tip.textContent = "提示：安装更新需先保存文档并完全退出 WPS；退出后会自动完成安装。";

@@ -15,9 +15,9 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 
 // 模拟服务状态
 const st = {
-  ok: true, current: '1.5.18', latest: '1.5.19', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.5.19（当前 v1.5.18）', wpsRunning: true, pendingInstall: false,
-  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.19',
+  ok: true, current: '1.5.19', latest: '1.5.20', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.5.20（当前 v1.5.19）', wpsRunning: true, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.20',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
@@ -25,7 +25,7 @@ const st = {
   addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
 };
 const diag = {
-  ok: true, name: 'MathCraft', version: '1.5.18', port: 8799,
+  ok: true, name: 'MathCraft', version: '1.5.19', port: 8799,
   addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
   wpsProcesses: [{ pid: 100, startedAt: 1789999000, hasWindow: true, residual: false },
@@ -101,7 +101,7 @@ const fail = (m) => { throw new Error(m); };
 await page.goto(PAGE_URL);
 await page.waitForFunction('window.__formulaReady === true', null, { timeout: 30000 });
 await page.waitForTimeout(500);
-await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.5.19"', null, { timeout: 5000 });
+await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.5.20"', null, { timeout: 5000 });
 
 // 1) 顶栏按钮与小红点
 const dotVisible = await page.evaluate('!document.getElementById("upDot").hidden');
@@ -131,7 +131,7 @@ const init = await page.evaluate(() => ({
   tip: document.getElementById('upTip').textContent,
 }));
 console.log('2) 初始面板:', JSON.stringify(init));
-if (init.cur !== 'v1.5.18' || init.latest !== 'v1.5.19') fail('版本显示错误');
+if (init.cur !== 'v1.5.19' || init.latest !== 'v1.5.20') fail('版本显示错误');
 if (!init.ac || init.ad || init.ai) fail('默认开关应为 自动检查开 / 自动下载关 / 自动安装关');
 if (!init.bl) fail('行内基线对齐开关默认应勾选');
 if (init.disDownload || !init.disInstall || init.skipHidden || !init.unskipHidden) fail('按钮初始状态不对');
@@ -296,7 +296,7 @@ st.status = 'error';
 st.errorKind = 'install';
 st.installPercent = -1;
 st.installPhase = '';
-st.message = '安装失败：安装器（pid=1234）在 0.1 秒后退出（退出码 5），旧服务仍在运行、程序文件未更新。请手动运行："C:////Users////x////AppData////Local////MathCraft////updates////MathCraft-Setup-1.5.19.exe" --silent（或双击该安装包），完成后重新打开更新面板。';
+st.message = '安装失败：安装器（pid=1234）在 0.1 秒后退出（退出码 5），旧服务仍在运行、程序文件未更新。请手动运行："C:////Users////x////AppData////Local////MathCraft////updates////MathCraft-Setup-1.5.20.exe" --silent（或双击该安装包），完成后重新打开更新面板。';
 st.downloaded = true; st.hasUpdate = true;
 await page.waitForTimeout(1400);
 const err10 = await page.evaluate(() => ({
@@ -315,7 +315,7 @@ console.log('10) 安装失败兜底：状态=安装失败，显示退出码与�
 // 11) 检查更新 403 限流：不再显示「已是最新版本」、不误提示手动安装、给出预计恢复时间、按钮禁用
 st.keepMessage = true;
 st.status = 'error'; st.errorKind = 'check';
-st.current = '1.5.18'; st.latest = '1.5.18'; st.hasUpdate = false; st.downloaded = false; st.skipped = false;
+st.current = '1.5.19'; st.latest = '1.5.19'; st.hasUpdate = false; st.downloaded = false; st.skipped = false;
 st.pendingInstall = false; st.lastCheckedAt = 1790000123;
 st.rateLimitReset = Math.floor(Date.now() / 1000) + 120;
 st.message = '更新服务器返回 HTTP 403（GitHub API 限流，约 120 秒后恢复）';
@@ -336,6 +336,28 @@ if (!err11.state.includes('检查失败') || !err11.latest.includes('（缓存�
 }
 await page.screenshot({ path: `${OUT}/up7_check_error.png` });
 console.log('11) 检查 403：状态=检查失败、最新版本标（缓存）、给出预计恢复时间、不误提示手动安装、下载/安装按钮禁用');
+st.keepMessage = false;
+// 12) 已是最新版本：残留的安装失败/已校验不显示，立即更新禁用（灰）、不提示手动运行
+st.keepMessage = true;
+st.status = 'error'; st.errorKind = 'install';
+st.current = '1.5.19'; st.latest = '1.5.19'; st.hasUpdate = false; st.downloaded = true; st.skipped = false;
+st.pendingInstall = false; st.rateLimitReset = 0;
+st.message = '当前已是最新版本，无需更新';
+await page.click('#upCheck');
+await page.waitForTimeout(500);
+const err12 = await page.evaluate(() => ({
+  state: document.getElementById('upState').textContent,
+  msg: document.getElementById('upMsg').textContent,
+  disInstall: document.getElementById('upInstall').disabled,
+  disDownload: document.getElementById('upDownload').disabled,
+  tip: document.getElementById('upTip').textContent,
+}));
+console.log('12) 已是最新版本残留安装失败:', JSON.stringify(err12));
+if (err12.state.includes('安装失败') || err12.state.includes('已校验') || !err12.state.includes('已是最新版本') || err12.msg.includes('安装失败') || !err12.disInstall || !err12.disDownload || err12.tip.includes('手动运行')) {
+  fail('已是最新版本状态显示不对: ' + JSON.stringify(err12));
+}
+await page.screenshot({ path: `${OUT}/up8_latest_stale_error.png` });
+console.log('12) 已是最新版本：状态=已是最新版本（无安装失败/已校验）、立即更新与下载更新禁用、不提示手动运行');
 st.keepMessage = false;
 console.log('pageerrors:', JSON.stringify(errors));
 if (errors.length) fail('页面错误: ' + errors.join(' | '));

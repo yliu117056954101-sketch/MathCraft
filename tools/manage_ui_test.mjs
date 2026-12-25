@@ -15,16 +15,16 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
 const st = {
-  ok: true, current: '1.5.18', latest: '1.5.19', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.5.19（当前 v1.5.18）', wpsRunning: false, pendingInstall: false,
-  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.19',
+  ok: true, current: '1.5.19', latest: '1.5.20', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.5.20（当前 v1.5.19）', wpsRunning: false, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.20',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 1,
   lastRibbonRequestAt: 1790000000, addonRequestCount: 8, addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
 };
 const diag = {
-  ok: true, version: '1.5.18', addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
+  ok: true, version: '1.5.19', addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 1,
   wpsProcesses: [{ pid: 100, startedAt: 1789999500, hasWindow: true, residual: false },
                  { pid: 101, startedAt: 1789999000, hasWindow: false, residual: true }],
@@ -51,7 +51,7 @@ await page.route('**/update/**', async (route) => {
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
   }
   if (path === '/update/check') {
-    if (!st.keepMessage) st.message = '发现新版本 v1.5.19（当前 v1.5.18）';
+    if (!st.keepMessage) st.message = '发现新版本 v1.5.20（当前 v1.5.19）';
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
   }
   return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
@@ -73,7 +73,7 @@ await page.route('**/sys/uninstall', async (route) => {
 });
 
 await page.goto(PAGE_URL);
-await page.waitForFunction('document.getElementById("upCur").textContent === "v1.5.18"', null, { timeout: 8000 });
+await page.waitForFunction('document.getElementById("upCur").textContent === "v1.5.19"', null, { timeout: 8000 });
 await page.waitForTimeout(400);
 const init = await page.evaluate(() => ({
   title: document.title,
@@ -90,8 +90,8 @@ const init = await page.evaluate(() => ({
   pathOk: document.getElementById('pathInstall').textContent.includes('MathCraft'),
   overflowX: document.documentElement.scrollWidth > window.innerWidth,
 }));
-if (init.title !== 'MathCraft 管理 · v1.5.18') fail('title wrong: ' + init.title);
-if (init.cur !== 'v1.5.18' || init.latest !== 'v1.5.19' || !init.head.includes('发现新版本')) fail('version/status wrong: ' + JSON.stringify(init));
+if (init.title !== 'MathCraft 管理 · v1.5.19') fail('title wrong: ' + init.title);
+if (init.cur !== 'v1.5.19' || init.latest !== 'v1.5.20' || !init.head.includes('发现新版本')) fail('version/status wrong: ' + JSON.stringify(init));
 if (!init.ac || init.ad || init.ai || !init.bl) fail('toggle defaults wrong');
 if (init.addon !== '已加载' || !init.addonDesc.includes('WPS 进程 2 个') || !init.addonDesc.includes('疑似残留 1')) fail('diag badge wrong: ' + JSON.stringify(init));
 if (!init.pathOk || init.overflowX) fail('path/overflow wrong: ' + JSON.stringify(init));
@@ -144,13 +144,13 @@ if (prog2c.hidden || !prog2c.txt.includes('安装进度 40%') || !prog2c.txt.inc
 }
 console.log('2c) 管理页安装进度条：40% + 阶段文案');
 st.status = 'idle'; st.installPercent = -1; st.installPhase = ''; st.installStep = 0; st.installTotalSteps = 0;
-st.message = '发现新版本 v1.5.19（当前 v1.5.18）';
+st.message = '发现新版本 v1.5.20（当前 v1.5.19）';
 await page.waitForTimeout(1100);
 
 // 2d) 安装失败 error：显示错误与手动安装提示，按钮可点、进度条隐藏
 st.status = 'error'; st.errorKind = 'install'; st.installPercent = -1; st.installPhase = ''; st.downloaded = true;
 st.keepMessage = true;
-st.message = '安装失败：安装器（pid=1234）在 0.1 秒后退出（退出码 5），旧服务仍在运行、程序文件未更新。请手动运行："C:////Users////x////AppData////Local////MathCraft////updates////MathCraft-Setup-1.5.19.exe" --silent（或双击该安装包），完成后重新打开更新面板。';
+st.message = '安装失败：安装器（pid=1234）在 0.1 秒后退出（退出码 5），旧服务仍在运行、程序文件未更新。请手动运行："C:////Users////x////AppData////Local////MathCraft////updates////MathCraft-Setup-1.5.20.exe" --silent（或双击该安装包），完成后重新打开更新面板。';
 await page.click('#upCheck');
 await page.waitForTimeout(500);
 const err2d = await page.evaluate(() => ({
@@ -168,7 +168,7 @@ st.keepMessage = true;
 
 // 2e) 检查更新 403 限流：不再显示「已是最新版本」、不误提示手动安装、给出预计恢复时间、按钮禁用
 st.status = 'error'; st.errorKind = 'check';
-st.current = '1.5.18'; st.latest = '1.5.18'; st.hasUpdate = false; st.downloaded = false; st.skipped = false;
+st.current = '1.5.19'; st.latest = '1.5.19'; st.hasUpdate = false; st.downloaded = false; st.skipped = false;
 st.lastCheckedAt = 1790000123;
 st.rateLimitReset = Math.floor(Date.now() / 1000) + 120;
 st.message = '更新服务器返回 HTTP 403（GitHub API 限流，约 120 秒后恢复）';
@@ -194,6 +194,30 @@ if (!err2e.head.includes('检查失败') || !err2e.head.includes('上次成功')
 }
 await page.screenshot({ path: `${OUT}/manage_test_2e_check_error.png`, fullPage: true });
 console.log('2e) 管理页检查 403：标题=检查失败·上次成功…（缓存）、最新版本标（缓存）、预计恢复时间、不误提示手动安装、按钮禁用');
+st.keepMessage = true;
+
+// 2f) 已是最新版本：残留的安装失败/已校验不显示，立即更新禁用（灰）
+st.status = 'error'; st.errorKind = 'install';
+st.current = '1.5.19'; st.latest = '1.5.19'; st.hasUpdate = false; st.downloaded = true; st.skipped = false;
+st.rateLimitReset = 0;
+st.message = '当前已是最新版本，无需更新';
+await page.click('#upCheck');
+await page.waitForTimeout(500);
+const err2f = await page.evaluate(() => ({
+  head: document.getElementById('upHeadState').textContent,
+  state: document.getElementById('upState').textContent,
+  msg: document.getElementById('upMsg').textContent,
+  tip: document.getElementById('upTip').textContent,
+  disInstall: document.getElementById('upInstall').disabled,
+  disDownload: document.getElementById('upDownload').disabled,
+}));
+console.log('2f) 管理页已是最新版本残留安装失败:', JSON.stringify(err2f));
+if (!err2f.head.includes('已是最新版本') || err2f.head.includes('检查失败') || err2f.state.includes('安装失败') || err2f.state.includes('已校验') || !err2f.state.includes('已是最新版本') || err2f.msg.includes('安装失败') || !err2f.disInstall || !err2f.disDownload || err2f.tip.includes('手动运行')) {
+  fail('管理页已是最新版本状态显示不对: ' + JSON.stringify(err2f));
+}
+await page.screenshot({ path: `${OUT}/manage_test_2f_latest_stale_error.png`, fullPage: true });
+console.log('2f) 管理页已是最新版本：标题/状态=已是最新版本、无已校验、立即更新与下载更新禁用、不提示手动运行');
+st.keepMessage = false;
 st.keepMessage = false;
 st.errorKind = '';
 st.status = 'idle'; st.downloaded = false;
