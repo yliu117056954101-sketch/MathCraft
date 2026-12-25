@@ -943,12 +943,17 @@ fn layout_matrix(rows: &[Vec<Node>], left: &str, right: &str, aligned: bool, cas
             col_w[j] = col_w[j].max(cb.width);
         }
     }
-    let colgap = if cases {
-        0.95 * sz
-    } else if aligned {
-        0.18 * sz
-    } else {
-        0.55 * sz
+    // 列间距：cases 固定 0.95em；aligned 按「对」排布（偶数列右对齐、奇数列左对齐）：
+    // 同一对内紧贴（0.10em），对与对之间留 1.1em（\quad 级），多组 & 对齐点看起来才分组清晰；
+    // 普通矩阵/居中列 0.55em。
+    let gap_after = |j: usize| -> f32 {
+        if cases {
+            0.95 * sz
+        } else if aligned {
+            if j % 2 == 0 { 0.10 * sz } else { 1.1 * sz }
+        } else {
+            0.55 * sz
+        }
     };
     let row_gap = if cases { 0.3 * sz } else { 0.22 * sz };
     let nrows = cells.len();
@@ -962,7 +967,8 @@ fn layout_matrix(rows: &[Vec<Node>], left: &str, right: &str, aligned: bool, cas
     }
     let total_h: f32 = row_asc.iter().zip(&row_desc).map(|(a, d)| a + d).sum::<f32>()
         + row_gap * (nrows.saturating_sub(1)) as f32;
-    let total_w: f32 = col_w.iter().sum::<f32>() + colgap * (ncols.saturating_sub(1)) as f32;
+    let total_w: f32 = col_w.iter().sum::<f32>()
+        + (0..ncols.saturating_sub(1)).map(gap_after).sum::<f32>();
 
     let axis = c.axis_height * sz;
     let mut y_top = axis + total_h / 2.0;
@@ -984,7 +990,7 @@ fn layout_matrix(rows: &[Vec<Node>], left: &str, right: &str, aligned: bool, cas
                 body.push_slot(SlotKind::Cell(i, j), cb, dx, baseline_y);
                 hbox_append(&mut body, cb.clone(), dx, baseline_y);
             }
-            col_x += col_w[j] + colgap;
+            col_x += col_w[j] + if j + 1 < ncols { gap_after(j) } else { 0.0 };
         }
         y_top -= row_asc[i] + row_desc[i] + row_gap;
     }
@@ -1127,7 +1133,8 @@ fn layout_bigdelim(ch: &str, level: u8, font: &Font, style: Style) -> LayoutBox 
 
 fn layout_multline(rows: &[Vec<Node>], font: &Font, style: Style) -> LayoutBox {
     let sz = style.size;
-    let cell_style = Style { display: false, size: sz, cramped: false, ..style };
+    // 多行公式每行沿用当前 display 风格（multline / 自动断行的行间公式里大运算符仍是行间尺寸）
+    let cell_style = Style { size: sz, cramped: false, ..style };
     let boxes: Vec<LayoutBox> = rows
         .iter()
         .map(|r| layout(&Node::Row(r.clone()), font, cell_style))
@@ -1159,6 +1166,77 @@ fn layout_multline(rows: &[Vec<Node>], font: &Font, style: Style) -> LayoutBox {
     out.ascent = ascent;
     out.descent = descent;
     out
+}
+
+/// 长行间公式自动断行：把顶层 `Row` 按最大宽度 `max_width_em`（em）贪心折行，优先在关系符/二元运算符后断开
+/// （TeX 习惯：`a = b + c` 断成 `a =` / `b + c`）；折成 `Node::Multline`（首行左、中间居中、末行右）。
+/// 不超宽、不是 Row、或只有 1 项/只折出 1 行时原样返回。调用方随后照常 layout/render 即可。
+pub fn wrap_display(node: &Node, font: &Font, max_width_em: f32) -> Node {
+    let items = match node {
+        Node::Row(v) => v,
+        _ => return node.clone(),
+    };
+    if items.len() < 2 || !(max_width_em > 0.0) {
+        return node.clone();
+    }
+    let style = Style::root(true);
+    let widths: Vec<f32> = items.iter().map(|it| layout(it, font, style).width).collect();
+    // 原子间距类别（与 layout_row 一致：开头/运算符后的 Bin 按 Ord）
+    let base_cls: Vec<Class> = items.iter().map(class_of).collect();
+    let mut cls = base_cls.clone();
+    for i in 0..cls.len() {
+        if cls[i] == Class::Bin {
+            let unary = if i == 0 {
+                true
+            } else {
+                matches!(base_cls[i - 1], Class::Bin | Class::Op | Class::Rel | Class::Open | Class::Punct)
+            };
+            if unary {
+                cls[i] = Class::Ord;
+            }
+        }
+    }
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut start = 0usize;
+    while start < items.len() {
+        let mut end = start;
+        let mut w = 0.0f32;
+        let mut i = start;
+        while i < items.len() {
+            // inter_space 返回 mu（1/18 em），换算成 em
+            let sp = if i == start { 0.0 } else { inter_space(cls[i - 1], cls[i]) / 18.0 * style.size };
+            let add = sp + widths[i];
+            if i > start && w + add > max_width_em {
+                break;
+            }
+            w += add;
+            end = i;
+            i += 1;
+        }
+        if i < items.len() {
+            // 在已容纳的 [start..=end] 里找最后一个关系符/二元运算符，断在其后
+            let mut last = end; // 找不到时硬断在最后一项
+            for k in (start..=end).rev() {
+                if cls[k] == Class::Rel || cls[k] == Class::Bin {
+                    last = k;
+                    break;
+                }
+            }
+            lines.push((start..=last).collect());
+            start = last + 1;
+        } else {
+            lines.push((start..=end).collect());
+            break;
+        }
+    }
+    if lines.len() <= 1 {
+        return node.clone();
+    }
+    let rows: Vec<Vec<Node>> = lines
+        .into_iter()
+        .map(|idx| vec![Node::Row(idx.into_iter().map(|j| items[j].clone()).collect())])
+        .collect();
+    Node::Multline { rows }
 }
 
 #[cfg(test)]

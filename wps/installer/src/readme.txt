@@ -1,5 +1,11 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.6.4 · Windows 64 位 · 离线安装包
+版本 1.6.5 · Windows 64 位 · 离线安装包
+
+1.6.5 更新要点（长公式自动断行 + aligned 多列对齐增强）
+  · 引擎 wrap_display(node, font, max_width_em)：行间公式超过最大宽度时自动折行，优先断在关系符/二元运算符后，
+    折成 Multline（首行左、中间居中、末行右）；CLI render 新增 --max-width EM（PNG 与 --svg 均支持）。
+  · aligned/align 多列（多组 & 对齐点）按「对」排布：对内紧贴 0.10em，组间 1.1em；multline 各行保留 display 风格。
+  · 引擎新增 tests/wrap_test.rs（4 项）。
 
 1.6.4 更新要点（文档级批量操作：redraw / retex / tex2formula）
   · redraw：批量重绘全文公式（--size N 统一字号 / --delta D 增减，默认保持字号用当前引擎重排）；
@@ -501,8 +507,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.6.4 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.4。
+  update --skip 1.6.5 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.5。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

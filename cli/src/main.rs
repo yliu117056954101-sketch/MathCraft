@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.6.4";
+const VERSION: &str = "1.6.5";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -97,7 +97,8 @@ fn print_help() {
                         [--at end | --after "文字" | --para N | --cell R,C]
   mathcraft-cli replace --docx IN (--out OUT | --in-place) --latex NEW
                         (--index N | --match "旧LaTeX") [--size 12] [--display | --inline] [--no-baseline]
-  mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display] [--svg]（--svg 输出矢量 SVG 到 --out）
+  mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display] [--svg] [--max-width EM]
+                            --svg 输出矢量 SVG 到 --out；--max-width（em）对行间公式自动断行（优先断在关系符/二元运算符后）
   mathcraft-cli redraw  --docx FILE (--out OUT.docx | --in-place) [--size N | --delta D] [--dry-run] [--no-baseline]
                             批量重绘文档里所有公式（换字号/用当前引擎重排）；渲染失败的公式保留原图并列入 skipped（回退）
   mathcraft-cli retex   --docx FILE (--out OUT.docx | --in-place) --find A --replace B [--dry-run]
@@ -228,13 +229,9 @@ struct Rendered {
     pos_half_pt: i64,
 }
 
-fn render_formula(latex: &str, size: f32, display: bool) -> Result<Rendered, String> {
-    if latex.trim().is_empty() {
-        return Err("LaTeX 不能为空".into());
-    }
-    let node = eqx::latex::parse_latex(latex);
+fn render_node_formula(node: &eqx::ast::Node, size: f32, display: bool) -> Result<Rendered, String> {
     let font = Font::shared_math();
-    let img = eqx::render::render_node_png(&node, font, PX_PER_EM, display, 12.0)
+    let img = eqx::render::render_node_png(node, font, PX_PER_EM, display, 12.0)
         .map_err(|e| format!("渲染失败：{}", e))?;
     if img.png.len() < 33 {
         return Err("渲染结果为空".into());
@@ -261,6 +258,30 @@ fn render_formula(latex: &str, size: f32, display: bool) -> Result<Rendered, Str
         below_pt,
         pos_half_pt,
     })
+}
+
+fn render_formula(latex: &str, size: f32, display: bool) -> Result<Rendered, String> {
+    if latex.trim().is_empty() {
+        return Err("LaTeX 不能为空".into());
+    }
+    let node = eqx::latex::parse_latex(latex);
+    render_node_formula(&node, size, display)
+}
+
+/// 按 --max-width（em）对行间公式自动断行后再渲染；max_width 为空/≤0/非行间时按原公式渲染
+fn render_formula_opt_wrap(latex: &str, size: f32, display: bool, max_width: Option<f32>) -> Result<Rendered, String> {
+    if latex.trim().is_empty() {
+        return Err("LaTeX 不能为空".into());
+    }
+    let node = eqx::latex::parse_latex(latex);
+    match max_width {
+        Some(mw) if display && mw > 0.0 => {
+            let font = Font::shared_math();
+            let wrapped = eqx::layout::wrap_display(&node, font, mw);
+            render_node_formula(&wrapped, size, display)
+        }
+        _ => render_node_formula(&node, size, display),
+    }
 }
 
 fn crc32(data: &[u8]) -> u32 {
@@ -1769,13 +1790,9 @@ struct SvgRendered {
     below_pt: f32,
 }
 
-fn render_formula_svg(latex: &str, size: f32, display: bool) -> Result<SvgRendered, String> {
-    if latex.trim().is_empty() {
-        return Err("LaTeX 不能为空".into());
-    }
-    let node = eqx::latex::parse_latex(latex);
+fn render_node_svg_out(node: &eqx::ast::Node, size: f32, display: bool) -> Result<SvgRendered, String> {
     let font = Font::shared_math();
-    let img = eqx::render::render_node_svg(&node, font, PX_PER_EM, display, 12.0);
+    let img = eqx::render::render_node_svg(node, font, PX_PER_EM, display, 12.0);
     let width_pt = img.width as f32 * size / PX_PER_EM;
     let height_pt = img.height as f32 * size / PX_PER_EM;
     let below_pt = img.below_baseline_px * size / PX_PER_EM;
@@ -1789,13 +1806,32 @@ fn render_formula_svg(latex: &str, size: f32, display: bool) -> Result<SvgRender
     })
 }
 
+fn render_formula_svg(latex: &str, size: f32, display: bool, max_width: Option<f32>) -> Result<SvgRendered, String> {
+    if latex.trim().is_empty() {
+        return Err("LaTeX 不能为空".into());
+    }
+    let node = eqx::latex::parse_latex(latex);
+    match max_width {
+        Some(mw) if display && mw > 0.0 => {
+            let font = Font::shared_math();
+            let wrapped = eqx::layout::wrap_display(&node, font, mw);
+            render_node_svg_out(&wrapped, size, display)
+        }
+        _ => render_node_svg_out(&node, size, display),
+    }
+}
+
 fn cmd_render(a: &Args) -> Result<Value, String> {
     let latex = a.need("latex")?;
     let out = a.need("out")?;
     let size = a.size()?;
     let display = a.has("display");
+    let max_width: Option<f32> = match a.get("max-width") {
+        Some(v) => Some(v.parse::<f32>().map_err(|_| format!("--max-width 需要数字（em），收到：{v}"))?),
+        None => None,
+    };
     if a.has("svg") {
-        let s = render_formula_svg(latex, size, display)?;
+        let s = render_formula_svg(latex, size, display, max_width)?;
         let p = Path::new(out);
         if let Some(par) = p.parent() {
             if !par.as_os_str().is_empty() {
@@ -1819,7 +1855,7 @@ fn cmd_render(a: &Args) -> Result<Value, String> {
             "svgBytes": s.svg.len(),
         }));
     }
-    let r = render_formula(latex, size, display)?;
+    let r = render_formula_opt_wrap(latex, size, display, max_width)?;
     let p = Path::new(out);
     if let Some(par) = p.parent() {
         if !par.as_os_str().is_empty() {
@@ -1831,6 +1867,7 @@ fn cmd_render(a: &Args) -> Result<Value, String> {
         "ok": true,
         "action": "render",
         "out": out,
+        "maxWidthEm": max_width.map(|v| round2(v)),
         "latex": latex,
         "fontSize": size as i64,
         "display": display,
