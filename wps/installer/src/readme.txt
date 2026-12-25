@@ -1,5 +1,16 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.5.8 · Windows 64 位 · 离线安装包
+版本 1.5.9 · Windows 64 位 · 离线安装包
+
+1.5.9 更新要点（文档公式基线自检 + fix-baseline 补齐统计 + 第三方生成器约定）
+  · mathcraft-cli doctor --docx 文件.docx：除服务/WPS 加载诊断外，新增【公式基线】检查——列出
+    「行间公式缺 w:position / position 为正」的旧公式或第三方生成的公式（最多 5 条样例），并提示运行
+    mathcraft-cli fix-baseline 修复（行内缺 position 只提示，不算错）。
+  · mathcraft-cli list --docx 文件.docx：每个公式新增 positionOk（行间须有负值 position；行内无 position 视为可接受，
+    正值算错），末尾新增 baseline 汇总 {ok, needsFix, displayTotal/displayMissing/displayPositive, inlineTotal/inlineMissing/inlinePositive}。
+  · mathcraft-cli fix-baseline 输出新增 displayPositionAdded / inlinePositionAdded（原先没有 position 或为 0、本次补齐的
+    行间/行内公式数）与 message 一行中文摘要，便于升级后核对「补齐位置的行间公式 N 条」。
+  · 给第三方生成器 / 校验脚本的约定（见第五节末尾）：行间与行内都按 render 返回的 positionHalfPt 写 run 级
+    w:position（负值）；校验规则为「行内应有 w:position（--no-baseline 例外），行间应有负值 position（旧版文档可无）」。
 
 1.5.8 更新要点（下载/安装进度显示：不用猜是不是卡住了）
   · 下载更新：服务端流式下载并回报已下字节/总字节（Content-Length）；更新面板显示进度条和
@@ -312,7 +323,11 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 · 查看文档里的公式：
     mathcraft-cli list --docx 文件.docx
-    → JSON：{count, formulas:[{index, latex, fontSize, display, positionHalfPt, paragraphIndex, inTable, row, col}]}
+    → JSON：{count, baseline, formulas:[{index, latex, fontSize, display, positionHalfPt, positionOk, paragraphIndex, inTable, row, col}]}
+    baseline = {ok, needsFix, displayTotal, displayMissing, displayPositive, inlineTotal, inlineMissing, inlinePositive}
+· 检查文档公式基线（旧稿/第三方生成器是否按 1.5.7 约定写了行间 position）：
+    mathcraft-cli doctor --docx 文件.docx
+    → 诊断末尾多一段【公式基线】：列出「行间缺 w:position / position 为正」的公式并提示跑 fix-baseline
 · 插入行内公式（默认放到最后一段末尾）：
     mathcraft-cli insert --docx 输入.docx --out 输出.docx --latex "\frac{a}{b}"
 · 在指定文字后面插入行内公式：
@@ -332,6 +347,17 @@ MathCraft 公式编辑器 · WPS 文字加载项
 · 原地修改把 --out 输出.docx 换成 --in-place；只导出 PNG：
     mathcraft-cli render --latex "x^2+y^2" --out f.png [--size 12] [--display]
 · 成功输出一行 JSON；失败 stderr 报错并非 0 退出；--help 有完整说明。
+· 修复基线残留（旧版/第三方稿）：mathcraft-cli fix-baseline --docx 输入.docx --out 输出.docx（或 --in-place）
+    → 输出含 formulaRunsFixed / displayPositionAdded（补齐位置的行间公式数）/ inlinePositionAdded /
+      formulaRunsCleared / textRunsCleaned / paragraphMarksCleaned / removedPositions / message。
+· 给第三方生成器 / 校验脚本的约定（1.5.7 起）：
+    - 写公式图片时，无论行内(--inline)还是行间(--display)，都按 render 返回的 positionHalfPt 给公式图片所在
+      run 写 <w:rPr><w:position w:val="…"/></w:rPr>（负值；为 0 或缺省则不写）。行间写 position 是为了让同段
+      右侧手写编号/文字与公式数学基线对齐（图片视觉位置不变，段落基线升到公式基线）；旧版（≤1.5.6）行间
+      返回 0 不写，属于旧约定。
+    - 校验建议：行内 = 必须有负值 position（用 --no-baseline 写入的除外，可提示不报错）；行间 = 允许无 position
+      （旧版文档）或负值 position；行间 position 为正、或要求「行间不得有 position」的旧规则请改为按深度核对。
+    - 核对工具：mathcraft-cli list 的 baseline 汇总 / positionOk，或 doctor --docx 的【公式基线】。
 · 注意：只能改磁盘上的 .docx；若 WPS 正打开该文件，请先关闭或另存副本，改完再打开。
   表格内定位按单元格格子计数（合并单元格按实际格子算，不是 gridSpan 列号）。
 
@@ -361,8 +387,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.5.8 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.8。
+  update --skip 1.5.9 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.9。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

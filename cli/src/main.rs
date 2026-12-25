@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.5.8";
+const VERSION: &str = "1.5.9";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -89,7 +89,7 @@ fn print_help() {
         r#"mathcraft-cli {VERSION} —— MathCraft 无窗口公式写入器（直接改 .docx，不启动 WPS）
 
 用法：
-  mathcraft-cli list    --docx FILE
+  mathcraft-cli list    --docx FILE    （每个公式含 display/positionHalfPt/positionOk，末尾 baseline 汇总）
   mathcraft-cli insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display] [--no-baseline]
                         [--at end | --after "文字" | --para N | --cell R,C]
   mathcraft-cli replace --docx IN (--out OUT | --in-place) --latex NEW
@@ -99,7 +99,8 @@ fn print_help() {
   mathcraft-cli update  [--check | --download | --install]
                         [--auto-check on|off] [--auto-download on|off] [--auto-install on|off]
                         [--skip VER | --clear-skip]
-  mathcraft-cli doctor  [--zip [FILE]]   加载项/服务诊断（人话结论；--zip 同时导出诊断包）
+  mathcraft-cli doctor  [--zip [FILE]] [--docx FILE]
+                            加载项/服务诊断（人话结论；--zip 同时导出诊断包；--docx 顺带检查该文档公式基线）
   mathcraft-cli pane    [--dry-run]      独立预览：不依赖 ribbon，用默认浏览器打开公式编辑器
 
 更新（调用本机 MathCraft 服务 http://127.0.0.1:8799 的 /update/* 接口，无需打开 WPS）：
@@ -116,6 +117,8 @@ fn print_help() {
                            ribbon.xml/addon 请求、publish.xml/authaddin.json、日志尾，给出人话结论
   · doctor --zip [FILE]    同时导出诊断包 zip（summary.txt / diag.json / service.log / 配置 / tasklist）
                            不给 FILE 时写到当前目录 MathCraft-diag-<时间>.zip
+  · doctor --docx FILE     顺带检查该文档里公式的基线 position（行间缺 position / 为正会被列出，并提示跑 fix-baseline）；
+                           list 的 baseline 字段也会给出同样的统计
   · pane                   用默认浏览器打开独立编辑器（离线预览/排版；不经功能区，也不能直接写回 WPS 文档）
 
 说明：
@@ -134,9 +137,10 @@ fn print_help() {
     (w:pPr/w:rPr) 上被错写的 w:position，并按公式实际深度改正每个公式 run 的 w:position
     （行内/行间都写；无基线偏移时清掉）。建议先 --out 输出副本核对，再替换原文件。
     输出 JSON 统计口径：formulaRunsFixed = 公式 run 的 w:position 实际被补写/改正的个数；
+    displayPositionAdded / inlinePositionAdded = 其中原先没有 w:position（或为 0）、本次补齐的行间 / 行内公式数；
     formulaRunsCleared = 公式 run 的 position 被清空的个数（原本就正确的公式 run 不动、不计数）；
     removedPositions = 被删除的旧 w:position 标签总数（= 改正/清除的公式 run 旧标签 + 文字 run + 段落标记）；
-    textRunsCleaned / paragraphMarksCleaned = 被清理的文字 run / 段落标记个数。
+    textRunsCleaned / paragraphMarksCleaned = 被清理的文字 run / 段落标记个数；message = 一行中文摘要。
   · 成功输出一行 JSON；失败 stderr 报错并非 0 退出。"#
     );
 }
@@ -1515,9 +1519,71 @@ fn cmd_doctor(a: &Args) -> Result<Value, String> {
         Err(_) => lines.push(format!("【service.log】不存在：{}", log_path.display())),
     }
 
+    // 5b) 文档公式基线自检（可选：--docx FILE；升级 1.5.7+ 后旧稿常缺行间 w:position）
+    let mut docx_problem: Option<String> = None;
+    if let Some(docx) = a.get("docx") {
+        match Ctx::load(Path::new(docx)) {
+            Ok(ctx) => {
+                let chk = check_document_baseline(&ctx.doc_xml);
+                lines.push(format!(
+                    "【公式基线（{}）】公式 {} 条：行间 {} 条（缺 w:position {} 条、position 为正 {} 条）；行内 {} 条（缺 position {} 条、为正 {} 条）",
+                    docx,
+                    chk.formulas,
+                    chk.display_total,
+                    chk.display_missing,
+                    chk.display_positive,
+                    chk.inline_total,
+                    chk.inline_missing,
+                    chk.inline_positive
+                ));
+                let fix = format!(
+                    "mathcraft-cli fix-baseline --docx \"{}\" --out 修复稿.docx（或 --in-place；也可在 WPS 里重新单击公式→确定）",
+                    docx
+                );
+                if chk.needs_fix() > 0 {
+                    for (idx, kind, pos) in chk.samples.iter().take(5) {
+                        lines.push(format!(
+                            "    第 {} 条：{}（position {}）",
+                            idx,
+                            kind,
+                            pos.map(|v| format!("{} 半磅", v)).unwrap_or_else(|| "无".to_string())
+                        ));
+                    }
+                    if chk.needs_fix() > 5 {
+                        lines.push(format!("    …另有 {} 条未列出", chk.needs_fix() - 5));
+                    }
+                    lines.push(format!(
+                        "    建议：{} 条公式未按 1.5.7 约定写基线位置（多为旧版或第三方生成器写入），同段手写编号会掉到公式下沿；请运行 {}",
+                        chk.needs_fix(),
+                        fix
+                    ));
+                    docx_problem = Some(format!(
+                        "文档基线：{} 条公式缺 position 或为正，建议 mathcraft-cli fix-baseline 补齐",
+                        chk.needs_fix()
+                    ));
+                } else if chk.inline_missing > 0 {
+                    lines.push(format!(
+                        "    行内公式有 {} 条无 w:position（多为 --no-baseline 或更早文档，不算错）；若要行内也按基线对齐，可运行 {}",
+                        chk.inline_missing, fix
+                    ));
+                } else {
+                    lines.push("    结论：✅ 行间公式都带负值 w:position，无需补基线".to_string());
+                }
+            }
+            Err(e) => {
+                lines.push(format!("【公式基线（{}）】读取失败：{}", docx, e));
+                docx_problem = Some(format!("--docx 文档读取失败：{}", e));
+            }
+        }
+    }
+
     // 6) 结论
     if conclusion.is_empty() {
         conclusion = "ℹ 诊断未发现明确异常；若 WPS 里仍无 MathCraft 选项卡，请完全退出所有 WPS 进程后重开并复测。".to_string();
+    }
+    if let Some(dp) = &docx_problem {
+        let base = conclusion.trim_end_matches(['。', '；']).to_string();
+        conclusion = format!("{}；另：{}。", base, dp);
     }
     lines.push(String::new());
     lines.push(format!("【结论】{}", conclusion));
@@ -1662,6 +1728,7 @@ fn cmd_list(a: &Args) -> Result<Value, String> {
     let paras = scan_paragraphs(&ctx.doc_xml);
     let cells = scan_table_cells(&ctx.doc_xml);
     let hits = scan_formulas(&ctx.doc_xml);
+    let baseline = check_document_baseline(&ctx.doc_xml);
     let items: Vec<Value> = hits
         .iter()
         .enumerate()
@@ -1678,6 +1745,8 @@ fn cmd_list(a: &Args) -> Result<Value, String> {
                 "fontSize": h.size,
                 "display": h.display,
                 "positionHalfPt": h.pos_half_pt.unwrap_or(0),
+                // 行间须有负值 position；行内无 position（--no-baseline）不算错，正值算错
+                "positionOk": h.pos_half_pt.map_or(!h.display, |v| v < 0),
                 "paragraphIndex": para_idx,
                 "inTable": tcell.is_some(),
                 "row": tcell.map(|c| c.row),
@@ -1691,6 +1760,16 @@ fn cmd_list(a: &Args) -> Result<Value, String> {
         "docx": docx,
         "count": items.len(),
         "formulas": items,
+        "baseline": {
+            "ok": baseline.needs_fix() == 0,
+            "needsFix": baseline.needs_fix(),
+            "displayTotal": baseline.display_total,
+            "displayMissing": baseline.display_missing,
+            "displayPositive": baseline.display_positive,
+            "inlineTotal": baseline.inline_total,
+            "inlineMissing": baseline.inline_missing,
+            "inlinePositive": baseline.inline_positive,
+        },
     }))
 }
 
@@ -1886,6 +1965,66 @@ fn cmd_replace(a: &Args) -> Result<Value, String> {
     }))
 }
 
+// ---------------- 文档公式基线自检（doctor --docx / list 共用，纯 XML 不渲染） ----------------
+
+#[derive(Default)]
+struct BaselineCheck {
+    formulas: usize,
+    display_total: usize,
+    display_missing: usize,
+    display_positive: usize,
+    inline_total: usize,
+    inline_missing: usize,
+    inline_positive: usize,
+    /// 需要 fix-baseline 的行间公式样例：(公式序号, 说明, 当前 position)
+    samples: Vec<(usize, &'static str, Option<i64>)>,
+}
+
+impl BaselineCheck {
+    /// 需要修复的公式数：行间缺 w:position / position=0 / position 为正，以及行内 position 为正
+    fn needs_fix(&self) -> usize {
+        self.display_missing + self.display_positive + self.inline_positive
+    }
+}
+
+/// 检查文档里公式 run 的 w:position 是否符合 1.5.7 起的约定：
+/// - 行间公式（display）应带负值 w:position（缺省 / 0 / 正值都算未按约定写，同段手写编号会掉到公式下沿）；
+/// - 行内公式 position 为正值视为异常；行内缺 position 多为 --no-baseline 或更早文档，只做提示不计入 needs_fix；
+/// - 数值是否过期（负值但偏小）需渲染才能判断，统一交给 fix-baseline 重算。
+fn check_document_baseline(xml: &str) -> BaselineCheck {
+    let mut c = BaselineCheck::default();
+    let hits = scan_formulas(xml);
+    c.formulas = hits.len();
+    for (i, h) in hits.iter().enumerate() {
+        if h.display {
+            c.display_total += 1;
+        } else {
+            c.inline_total += 1;
+        }
+        match h.pos_half_pt {
+            Some(v) if v < 0 => {}
+            None | Some(0) => {
+                if h.display {
+                    c.display_missing += 1;
+                    c.samples.push((i, "行间缺 position", h.pos_half_pt));
+                } else {
+                    c.inline_missing += 1;
+                }
+            }
+            Some(_) => {
+                // 余下只可能是正值：position 为正会把公式上移，不符合基线补偿（应为负值）
+                if h.display {
+                    c.display_positive += 1;
+                    c.samples.push((i, "行间 position 为正", h.pos_half_pt));
+                } else {
+                    c.inline_positive += 1;
+                }
+            }
+        }
+    }
+    c
+}
+
 // ---------------- fix-baseline：清理被旧版编辑器误写的字符位置，重写公式 run 的基线 ----------------
 
 #[derive(Default)]
@@ -1893,6 +2032,9 @@ struct FixStats {
     formulas: usize,
     formula_fixed: usize,
     formula_cleared: usize,
+    /// 本次补写位置的行间/行内公式数（旧值无 position 或为 0，期望有负值）
+    display_added: usize,
+    inline_added: usize,
     text_runs_cleaned: usize,
     paragraph_marks_cleaned: usize,
     removed_positions: usize,
@@ -2052,6 +2194,13 @@ fn fix_baseline_xml(xml: &str) -> Result<(String, FixStats), String> {
         // 只有「旧值 ≠ 期望值」才改公式 run：本来已经正确的（如 -10 对 -10）原样保留，
         // 不重写、不计入 formulaRunsFixed / removedPositions —— 让统计口径与输出文件一致。
         if old_pos != expected {
+            if expected.is_some() && old_pos.unwrap_or(0) == 0 {
+                if h.display {
+                    stats.display_added += 1;
+                } else {
+                    stats.inline_added += 1;
+                }
+            }
             let (new_run, removed) = fix_formula_run(run, expected)?;
             stats.removed_positions += removed;
             if expected.is_some() {
@@ -2118,9 +2267,22 @@ fn cmd_fix_baseline(a: &Args) -> Result<Value, String> {
         "formulas": stats.formulas,
         "formulaRunsFixed": stats.formula_fixed,
         "formulaRunsCleared": stats.formula_cleared,
+        "displayPositionAdded": stats.display_added,
+        "inlinePositionAdded": stats.inline_added,
         "textRunsCleaned": stats.text_runs_cleaned,
         "paragraphMarksCleaned": stats.paragraph_marks_cleaned,
         "removedPositions": stats.removed_positions,
+        "message": format!(
+            "共 {} 条公式：改正 {} 条（其中补齐位置：行间 {} 条、行内 {} 条），清除位置 {} 条；清理文字 run {} 个、段落标记 {} 个、旧 position 标签 {} 处",
+            stats.formulas,
+            stats.formula_fixed,
+            stats.display_added,
+            stats.inline_added,
+            stats.formula_cleared,
+            stats.text_runs_cleaned,
+            stats.paragraph_marks_cleaned,
+            stats.removed_positions
+        ),
     }))
 }
 
@@ -2218,13 +2380,64 @@ mod tests {
         assert_eq!(st.formulas, 1);
         assert_eq!(st.formula_fixed, 1);
         assert_eq!(st.formula_cleared, 0);
+        // 原先没有 w:position → 计入「补齐位置的行间公式」
+        assert_eq!(st.display_added, 1);
+        assert_eq!(st.inline_added, 0);
         assert!(fixed.contains(r#"<w:r><w:rPr><w:position w:val="-18"/></w:rPr><w:drawing>"#));
         assert_eq!(fixed.matches("w:position").count(), 1);
         // 幂等
         let (again, st2) = fix_baseline_xml(&fixed).unwrap();
         assert_eq!(again, fixed);
         assert_eq!(st2.formula_fixed, 0);
+        assert_eq!(st2.display_added, 0);
+        assert_eq!(st2.inline_added, 0);
         assert_eq!(st2.removed_positions, 0);
+    }
+
+    fn bare_run(latex: &str, size: i64, display: bool, id: i64, pos: Option<i64>) -> String {
+        let alt = encode_alt(latex, size, display);
+        let rpr = pos.map(|v| format!(r#"<w:rPr><w:position w:val="{}"/></w:rPr>"#, v)).unwrap_or_default();
+        format!(
+            r#"<w:r>{}<w:drawing><wp:inline><wp:docPr id="{}" name="F" descr="{}"/></wp:inline></w:drawing></w:r>"#,
+            rpr, id, alt
+        )
+    }
+
+    #[test]
+    fn check_baseline_flags_old_display_and_positive() {
+        // 3 条公式：行内正常 -4、行间缺 position（旧版/第三方旧约定）、行间 position 为正 +6（异常）
+        let xml = format!(
+            r#"<w:document><w:body><w:p>{}{}{}</w:p></w:body></w:document>"#,
+            bare_run("c = a + b", 12, false, 1, Some(-4)),
+            bare_run(r"\frac{a}{b}+\sqrt{x}+1", 12, true, 2, None),
+            bare_run(r"\frac{a}{b}+\sqrt{x}+1", 12, true, 3, Some(6)),
+        );
+        let chk = check_document_baseline(&xml);
+        assert_eq!(chk.formulas, 3);
+        assert_eq!(chk.inline_total, 1);
+        assert_eq!(chk.inline_missing, 0);
+        assert_eq!(chk.inline_positive, 0);
+        assert_eq!(chk.display_total, 2);
+        assert_eq!(chk.display_missing, 1);
+        assert_eq!(chk.display_positive, 1);
+        assert_eq!(chk.needs_fix(), 2);
+        assert_eq!(chk.samples.len(), 2);
+        // 行内缺 position（如 --no-baseline）只算提示，不计入 needs_fix
+        let xml_inline = format!(
+            r#"<w:document><w:body><w:p>{}</w:p></w:body></w:document>"#,
+            bare_run("c = a + b", 12, false, 1, None)
+        );
+        let c2 = check_document_baseline(&xml_inline);
+        assert_eq!(c2.inline_missing, 1);
+        assert_eq!(c2.needs_fix(), 0);
+        // fix-baseline 修完后两项都补齐为负值；仅缺 position 的那条计入 displayPositionAdded
+        let (fixed, st) = fix_baseline_xml(&xml).unwrap();
+        assert_eq!(st.formula_fixed, 2);
+        assert_eq!(st.display_added, 1);
+        assert_eq!(st.inline_added, 0);
+        let chk2 = check_document_baseline(&fixed);
+        assert_eq!(chk2.needs_fix(), 0);
+        assert!(chk2.samples.is_empty());
     }
 
     #[test]
