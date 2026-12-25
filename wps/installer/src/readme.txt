@@ -1,7 +1,15 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.5.4 · Windows 64 位 · 离线安装包
+版本 1.5.5 · Windows 64 位 · 离线安装包
 
-1.5.4 更新要点（加载与诊断：一键清理无窗口 WPS 残留进程）
+1.5.5 更新要点（更新面板：待安装状态下可再次点「立即更新」；自动清理阻塞安装的无窗口残留）
+  · 修复：之前点「立即更新」时 WPS 还开着会进入「等待退出 WPS 后安装」，但「立即更新」按钮被永久禁用；
+    若 WPS 退出后仍有残留 wps.exe（或用户重开了 WPS），自动安装不会触发，也无法再点，只能手工清理。
+    现在待安装状态下「立即更新」保持可点：WPS 已退出会立即安装；仍在运行则重新计划并刷新提示。
+  · 服务端：后台更新线程在 pendingInstall 且仍有 WPS 进程时，按「清理残留」同一规则自动结束无窗口旧 wps.exe
+    （有窗口的 WPS 永不自动动），清完即自动安装；提示文案会说明有窗口/无窗口残留数量与下一步操作。
+  · 不变：有可见窗口的 WPS 绝不自动关闭；安装前仍需用户保存并退出 WPS。
+
+1.5.5 更新要点（加载与诊断：一键清理无窗口 WPS 残留进程）
   · 管理界面「加载与诊断」卡片新增「清理残留」按钮（有疑似残留时可点，弹窗确认后执行）；只结束没有可见窗口、
     启动较久的 wps.exe 残留（无可见 WPS 时要求启动 ≥30 秒；有可见 WPS 时只清比最新可见实例早 >60 秒的旧实例），
     绝不关闭有窗口的 WPS，也不删除文档；清理后自动刷新进程状态。
@@ -9,21 +17,21 @@ MathCraft 公式编辑器 · WPS 文字加载项
     直接结束，不派生子进程；service.log 记 `[diag] 清理残留 WPS 进程：结束 [...]…`。
   · 加载提示文案补充「可在管理界面「加载与诊断」点「清理残留」」；新增服务单测 2 项（共 12 项）。
 
-1.5.4 更新要点（修正 \binom/矩阵伸缩括号的横向定位：括号不再偏右贴边、左右对称）
+1.5.5 更新要点（修正 \binom/矩阵伸缩括号的横向定位：括号不再偏右贴边、左右对称）
   · 引擎 engine/src/layout.rs 的 stretchy_delim 之前用「墨迹宽度 + 0.04em」当括号 advance，未计字形左右侧留白，
     导致 \binom 与矩阵（pmatrix 等）的左括号离内容远、右括号贴边（甚至挤到图边），模板面板的二项式图标也偏右不对称。
   · 现改用字形实际 advance（与 \left...\right 的 layout_delim 同口径，并保留墨迹宽度兜底）；\binom{n}{k}、
     pmatrix 等左右边距对称（CLI 12pt 实测：\binom{n}{k} 左右 50/50px、pmatrix 64/64px；二项式图标 34px 像素 L9/R10）。
   · 公式的上下标、分式、基线数值不变；新增引擎单测 stretchy_delim_advance_uses_glyph_advance。
 
-1.5.4 更新要点（CLI 写入的公式图片补齐 pic:cNvPr 的 descr/title）
+1.5.5 更新要点（CLI 写入的公式图片补齐 pic:cNvPr 的 descr/title）
   · mathcraft-cli insert / replace 生成的 drawing 中，pic:cNvPr 现同时写 descr/title（与 wp:docPr 一致，四处同一份
     formula:v1 alt）；此前 1.3.0–1.5.1 的 CLI 只写 wp:docPr 的 descr/title，cNvPr 只有 name="formula.png"。
   · 影响：WPS 编辑器插入的公式（WPS 自己写四处）经 CLI replace 重建 run 后会丢 cNvPr 的 descr/title；
     对要求「四处 alt 一致」的校验（如 tex-mathcraft verify）现可直接通过，无需放宽。WPS InlineShape 读取仍只依赖 wp:docPr。
   · 渲染/基线/上下标数值与 1.5.1 完全相同；已被 1.5.1 replace 过的稿件再跑一次 replace（或补 cNvPr）即可恢复四处一致。
 
-1.5.4 更新要点（修复普通上下标垂直位置：下标不再沉到基线下、上标不再悬空）
+1.5.5 更新要点（修复普通上下标垂直位置：下标不再沉到基线下、上标不再悬空）
   · 修正引擎 engine/src/layout.rs 普通侧上下标的垂直定位：旧实现把上下标强制夹在 base 包围盒之外
     （另加 0.08em 间隙），导致下标整枚掉到基线以下、上标整枚悬在字母顶之上，行内公式还会把正文行高顶高；
     现按 OpenType MATH / TeX 规则允许上下标与 base 垂直重叠，使用字体的 SuperscriptShiftUp(Cramped)、
@@ -36,7 +44,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
     批量处理可用 mathcraft-cli replace / fix-baseline。
   · 新增回归测试 tools/script_metrics_test.mjs。
 
-1.5.4 更新要点（桌面管理端：托盘 + 管理界面 + 桌面快捷方式）
+1.5.5 更新要点（桌面管理端：托盘 + 管理界面 + 桌面快捷方式）
   · 新增托盘程序 mathcraft-tray.exe（随登录自启，纯 Win32、无额外运行库）：
     - 双击托盘图标或桌面/开始菜单「MathCraft」快捷方式 → 打开管理界面；
     - 右键菜单：打开管理界面 / 打开公式编辑器（独立预览）/ 检查更新… / 诊断与日志 /
@@ -158,7 +166,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 1.3.3 更新要点
   · 新增系统卸载入口：Windows「设置 → 应用 → 已安装的应用」中出现「MathCraft 公式编辑器」，
     可直接点卸载（当前用户级，无需管理员）；卸载会停服务、删开机自启、清 publish.xml 条目、删安装目录
-  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.5.4.exe --uninstall 仍可用
+  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.5.5.exe --uninstall 仍可用
   · 升级安装时自动清理安装目录里旧版本安装器副本（MathCraft-Setup-1.x.exe），不再越攒越多
 
 1.3.2 更新要点
@@ -191,7 +199,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.5.4.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.5.5.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -215,7 +223,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.5.4.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.5.5.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -267,7 +275,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 方式一（推荐）：Windows「设置 → 应用 → 已安装的应用」里找到「MathCraft 公式编辑器」→ 卸载。
   也可以在「控制面板 → 程序和功能」里找到它（当前用户安装，无需管理员）。
 方式二：运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd。
-方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.5.4.exe --uninstall
+方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.5.5.exe --uninstall
   （加 --silent 可静默卸载）。
 · 卸载会：停止本地服务（8799）、删除开机自启项、从 publish.xml 移除 MathCraftWps、
   注销系统卸载入口、删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
@@ -331,8 +339,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.5.4 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.4。
+  update --skip 1.5.5 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.5。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
@@ -351,7 +359,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
   或查看 %LOCALAPPDATA%\MathCraft\service.log 里带 [update] 的最近几行；
   常见原因是这台机器只能经代理访问 GitHub——把代理配到 Windows「Internet 选项」或
   HTTPS_PROXY 环境变量后重启服务（或重开 WPS）再试即可。
-· 任务窗格较窄时标题只显示「公式编辑器 v1.5.4」：鼠标悬停标题可看完整标题；版本徽标始终可见。
+· 任务窗格较窄时标题只显示「公式编辑器 v1.5.5」：鼠标悬停标题可看完整标题；版本徽标始终可见。
 · 行内公式偏高/偏低，或旧版（≤1.4.1）把正文文字整体下沉了：
   - 被旧版污染的文档用 mathcraft-cli fix-baseline 一键清理（见 1.4.2 更新要点），或在 WPS 里
     Ctrl+A →「字体」→「字符间距」→ 位置「标准」清除；已有公式保存后重新单击→确定一次会按新规则写位置；

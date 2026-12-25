@@ -15,9 +15,9 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 
 // 模拟服务状态
 const st = {
-  ok: true, current: '1.5.4', latest: '1.5.5', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.5.5（当前 v1.5.4）', wpsRunning: true, pendingInstall: false,
-  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.5',
+  ok: true, current: '1.5.5', latest: '1.5.6', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.5.6（当前 v1.5.5）', wpsRunning: true, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.6',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
@@ -25,7 +25,7 @@ const st = {
   addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
 };
 const diag = {
-  ok: true, name: 'MathCraft', version: '1.5.4', port: 8799,
+  ok: true, name: 'MathCraft', version: '1.5.5', port: 8799,
   addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
   wpsProcesses: [{ pid: 100, startedAt: 1789999000, hasWindow: true, residual: false },
@@ -75,7 +75,11 @@ await page.route('**/update/**', async (route) => {
   if (path === '/update/install') {
     if (st.wpsRunning) {
       st.pendingInstall = true;
-      st.message = '已计划更新：请先保存文档并完全退出 WPS，退出后会自动完成更新';
+      st.message = '已计划更新：请先保存文档并完全退出 WPS，退出后会自动完成更新；若已退出仍未自动开始，可再点一次「立即更新」';
+    } else {
+      st.pendingInstall = false;
+      st.status = 'installing';
+      st.message = '正在安装更新，请稍候…';
     }
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
   }
@@ -86,7 +90,7 @@ const fail = (m) => { throw new Error(m); };
 await page.goto(PAGE_URL);
 await page.waitForFunction('window.__formulaReady === true', null, { timeout: 30000 });
 await page.waitForTimeout(500);
-await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.5.5"', null, { timeout: 5000 });
+await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.5.6"', null, { timeout: 5000 });
 
 // 1) 顶栏按钮与小红点
 const dotVisible = await page.evaluate('!document.getElementById("upDot").hidden');
@@ -116,7 +120,7 @@ const init = await page.evaluate(() => ({
   tip: document.getElementById('upTip').textContent,
 }));
 console.log('2) 初始面板:', JSON.stringify(init));
-if (init.cur !== 'v1.5.4' || init.latest !== 'v1.5.5') fail('版本显示错误');
+if (init.cur !== 'v1.5.5' || init.latest !== 'v1.5.6') fail('版本显示错误');
 if (!init.ac || init.ad || init.ai) fail('默认开关应为 自动检查开 / 自动下载关 / 自动安装关');
 if (!init.bl) fail('行内基线对齐开关默认应勾选');
 if (init.disDownload || !init.disInstall || init.skipHidden || !init.unskipHidden) fail('按钮初始状态不对');
@@ -182,7 +186,7 @@ let s5 = await page.evaluate(() => ({
   disInstall: document.getElementById('upInstall').disabled,
 }));
 console.log('5) 计划更新:', JSON.stringify(s5));
-if (!s5.state.includes('等待退出 WPS') || !s5.tip.includes('完全退出 WPS') || !s5.disInstall) fail('计划更新状态不对');
+if (!s5.state.includes('等待退出 WPS') || !s5.tip.includes('完全退出 WPS') || !s5.tip.includes('再点') || s5.disInstall) fail('计划更新状态不对：待安装时应仍可再次点立即更新');
 await page.screenshot({ path: `${OUT}/up4_pending_install.png` });
 
 // 6) 跳过此版本 / 恢复跳过
@@ -196,7 +200,7 @@ let s6 = await page.evaluate(() => ({
   disInstall: document.getElementById('upInstall').disabled,
 }));
 console.log('6) 跳过此版本:', JSON.stringify(s6));
-if (!s6.state.includes('已跳过') || !s6.skipHidden || s6.unskipHidden || !s6.disDownload || !s6.disInstall) fail('跳过状态不对');
+if (!s6.state.includes('已跳过') || !s6.skipHidden || s6.unskipHidden || !s6.disDownload || s6.disInstall) fail('跳过状态不对');
 await page.click('#upUnskip');
 await page.waitForTimeout(500);
 let s6b = await page.evaluate(() => ({
@@ -206,8 +210,8 @@ let s6b = await page.evaluate(() => ({
   disInstall: document.getElementById('upInstall').disabled,
 }));
 console.log('6b) 恢复跳过:', JSON.stringify(s6b));
-if (s6b.skipHidden || !s6b.unskipHidden) fail('恢复跳过状态不对'); // 已下载+pending 时下载/安装按钮保持禁用属正常
-// 注：此前点过「立即更新」，pendingInstall 仍为 true，所以 install 保持禁用（等退出 WPS）属正常
+if (s6b.skipHidden || !s6b.unskipHidden) fail('恢复跳过状态不对'); // 已下载时下载按钮禁用属正常；待安装时「立即更新」应保持可点
+// 注：此前点过「立即更新」，pendingInstall 仍为 true，但「立即更新」必须始终可再次点击（退出 WPS 后可重试）
 
 // 7) 立即检查 + 自动安装开关 + 关闭面板
 await page.click('#upCheck');
@@ -221,6 +225,25 @@ await page.waitForTimeout(300);
 const closed = await page.evaluate('document.getElementById("upPanel").hidden && document.getElementById("upMask").hidden');
 if (!closed) fail('面板未关闭');
 console.log('7) 检查/自动安装开关/关闭面板 均通过；API 调用:', calls.map((c) => c.method + ' ' + c.path).join(', '));
+
+// 8) 待安装状态下再次点击「立即更新」：WPS 已退出 → 进入正在安装（可重试，不再永久禁用）
+await page.click('#btnUpdate');
+await page.waitForTimeout(450);
+const beforeRe = await page.evaluate('document.getElementById("upInstall").disabled');
+if (beforeRe) fail('待安装状态下再次打开面板，立即更新仍被禁用');
+st.wpsRunning = false;
+const installCallsBefore = calls.filter((c) => c.path === '/update/install').length;
+await page.click('#upInstall');
+await page.waitForTimeout(600);
+const s8 = await page.evaluate(() => ({
+  state: document.getElementById('upState').textContent,
+  msg: document.getElementById('upMsg').textContent,
+  disInstall: document.getElementById('upInstall').disabled,
+}));
+const installCallsAfter = calls.filter((c) => c.path === '/update/install').length;
+if (installCallsAfter !== installCallsBefore + 1) fail('再次点击未重新 POST /update/install: ' + installCallsAfter);
+if (!s8.state.includes('正在安装') || !s8.msg.includes('正在安装') || !s8.disInstall) fail('WPS 退出后重试立即更新应进入正在安装: ' + JSON.stringify(s8));
+console.log('8) 待安装状态可重试：再次点击「立即更新」→ 重新 POST /update/install → 进入正在安装');
 console.log('pageerrors:', JSON.stringify(errors));
 if (errors.length) fail('页面错误: ' + errors.join(' | '));
 console.log('UPDATE UI TEST PASSED');

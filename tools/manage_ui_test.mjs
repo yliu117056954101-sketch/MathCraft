@@ -15,16 +15,16 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
 const st = {
-  ok: true, current: '1.5.4', latest: '1.5.5', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.5.5（当前 v1.5.4）', wpsRunning: false, pendingInstall: false,
-  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.5',
+  ok: true, current: '1.5.5', latest: '1.5.6', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.5.6（当前 v1.5.5）', wpsRunning: false, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.6',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 1,
   lastRibbonRequestAt: 1790000000, addonRequestCount: 8, addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
 };
 const diag = {
-  ok: true, version: '1.5.4', addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
+  ok: true, version: '1.5.5', addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 1,
   wpsProcesses: [{ pid: 100, startedAt: 1789999500, hasWindow: true, residual: false },
                  { pid: 101, startedAt: 1789999000, hasWindow: false, residual: true }],
@@ -51,7 +51,7 @@ await page.route('**/update/**', async (route) => {
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
   }
   if (path === '/update/check') {
-    st.message = '发现新版本 v1.5.5（当前 v1.5.4）';
+    st.message = '发现新版本 v1.5.6（当前 v1.5.5）';
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
   }
   return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
@@ -73,7 +73,7 @@ await page.route('**/sys/uninstall', async (route) => {
 });
 
 await page.goto(PAGE_URL);
-await page.waitForFunction('document.getElementById("upCur").textContent === "v1.5.4"', null, { timeout: 8000 });
+await page.waitForFunction('document.getElementById("upCur").textContent === "v1.5.5"', null, { timeout: 8000 });
 await page.waitForTimeout(400);
 const init = await page.evaluate(() => ({
   title: document.title,
@@ -90,8 +90,8 @@ const init = await page.evaluate(() => ({
   pathOk: document.getElementById('pathInstall').textContent.includes('MathCraft'),
   overflowX: document.documentElement.scrollWidth > window.innerWidth,
 }));
-if (init.title !== 'MathCraft 管理 · v1.5.4') fail('title wrong: ' + init.title);
-if (init.cur !== 'v1.5.4' || init.latest !== 'v1.5.5' || !init.head.includes('发现新版本')) fail('version/status wrong: ' + JSON.stringify(init));
+if (init.title !== 'MathCraft 管理 · v1.5.5') fail('title wrong: ' + init.title);
+if (init.cur !== 'v1.5.5' || init.latest !== 'v1.5.6' || !init.head.includes('发现新版本')) fail('version/status wrong: ' + JSON.stringify(init));
 if (!init.ac || init.ad || init.ai || !init.bl) fail('toggle defaults wrong');
 if (init.addon !== '已加载' || !init.addonDesc.includes('WPS 进程 2 个') || !init.addonDesc.includes('疑似残留 1')) fail('diag badge wrong: ' + JSON.stringify(init));
 if (!init.pathOk || init.overflowX) fail('path/overflow wrong: ' + JSON.stringify(init));
@@ -106,6 +106,22 @@ await page.locator('label.switch:has(#optBaseline)').click();
 await page.waitForTimeout(350);
 if (!calls.some((c) => c.path === '/update/config' && c.body.baselineAlign === false)) fail('未 POST baselineAlign=false');
 console.log('2) 开关：autoDownload / baselineAlign → POST /update/config 正确');
+
+// 2b) pendingInstall（等待退出 WPS）时「立即更新」仍可再次点击重试
+st.pendingInstall = true; st.downloaded = true;
+await page.click('#upCheck');
+await page.waitForTimeout(400);
+const pend = await page.evaluate(() => ({
+  state: document.getElementById('upState').textContent,
+  disInstall: document.getElementById('upInstall').disabled,
+  tip: document.getElementById('upTip').textContent,
+}));
+if (!pend.state.includes('等待退出 WPS') || pend.disInstall || !pend.tip.includes('再点')) fail('pendingInstall 时立即更新应保持可点: ' + JSON.stringify(pend));
+await page.click('#upInstall');
+await page.waitForTimeout(400);
+if (!calls.some((c) => c.path === '/update/install' && c.method === 'POST')) fail('待安装状态下再次点击未 POST /update/install');
+st.pendingInstall = false; st.downloaded = false;
+console.log('2b) 待安装状态：立即更新保持可点，再次点击重新 POST /update/install');
 
 // 3) 诊断展开 / 复制按钮存在
 await page.click('#btnDiagToggle');

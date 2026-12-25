@@ -226,6 +226,15 @@ pub fn wps_running() -> bool {
     !wps_processes().is_empty()
 }
 
+/// WPS 进程概况：返回 (总数, 有可见窗口数, 疑似无窗口残留数)，用于更新提示文案。
+pub fn wps_breakdown() -> (usize, usize, usize) {
+    let procs = wps_processes();
+    let total = procs.len();
+    let visible = procs.iter().filter(|p| p.has_window).count();
+    let residual = if visible == 0 { total } else { residual_count(&procs) };
+    (total, visible, residual)
+}
+
 /// 清理候选筛选（纯函数，便于单测）：
 /// - 有可见 WPS 时，只结束比最新可见实例早 >60s 的无窗口旧实例（正常的无窗口同级子进程不动）；
 /// - 无任何可见 WPS 时，只结束启动 >=30s 的无窗口实例，刚启动的计入 skipped_recent；

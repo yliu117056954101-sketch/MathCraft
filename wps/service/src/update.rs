@@ -654,14 +654,19 @@ fn do_install(base: &Path) -> Result<(), String> {
     if wps_running() {
         cfg.pending_install = true;
         cfg.save(base);
-        let n = crate::diag::wps_process_count();
-        set_status(
-            "idle",
-            &format!(
-                "已计划更新：当前检测到 {} 个 WPS 进程；请先保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后会自动完成更新",
-                n
-            ),
-        );
+        let (n, vis, residual) = crate::diag::wps_breakdown();
+        let msg = if vis == 0 {
+            format!(
+                "已计划更新：检测到 {} 个无窗口 WPS 进程（疑似残留 {} 个）；服务会自动尝试清理残留并在 WPS 完全退出后安装，也可打开管理界面「加载与诊断」点「清理残留」；如已清理/已退出仍未开始，请再点一次「立即更新」",
+                n, residual
+            )
+        } else {
+            format!(
+                "已计划更新：检测到 {} 个 WPS 进程（有窗口 {} 个）；请先保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后会自动完成更新；若已退出仍未自动开始，可再点一次「立即更新」",
+                n, vis
+            )
+        };
+        set_status("idle", &msg);
         return Ok(());
     }
     cfg.pending_install = false;
@@ -799,7 +804,23 @@ pub fn init(base_dir: PathBuf) {
         loop {
             tick += 1;
             let cfg = Config::load(&base_dir);
-            // 1) 待安装 / 自动安装：只有 WPS 完全没在运行时才执行（绝不强杀 WPS）
+            // 0) 已点过「立即更新」（pendingInstall）但还剩无窗口残留 wps.exe 时：按清理残留规则自动清掉，
+            //    避免 WPS 退出后因残留进程永远无法自动安装（只清无窗口旧实例，有可见 WPS 时只清更早的旧残留）。
+            if cfg.pending_install && !ACTING.load(Ordering::SeqCst) && wps_running() {
+                let procs = crate::diag::wps_processes();
+                let (pids, skipped) = crate::diag::cleanup_plan(&procs, now_secs());
+                if !pids.is_empty() || skipped > 0 {
+                    let r = crate::diag::cleanup_residual_wps();
+                    log(
+                        &base_dir,
+                        &format!(
+                            "待安装更新：自动清理无窗口 WPS 残留完成（{}）",
+                            r.get("message").and_then(|v| v.as_str()).unwrap_or("")
+                        ),
+                    );
+                }
+            }
+            // 1) 待安装 / 自动安装：只有 WPS 完全没在运行时才执行（绝不强杀有窗口的 WPS）
             let want_install = cfg.auto_install || cfg.pending_install;
             if want_install && !ACTING.load(Ordering::SeqCst) {
                 let ver = cfg.latest_version.clone();

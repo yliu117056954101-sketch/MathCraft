@@ -117,7 +117,7 @@
     const dis = !!state.busy || working;
     $("upCheck").disabled = dis;
     $("upDownload").disabled = dis || !d.hasUpdate || !!d.downloaded || !!d.skipped;
-    $("upInstall").disabled = dis || !d.downloaded || !!d.pendingInstall || d.status === "installing";
+    $("upInstall").disabled = dis || !d.downloaded || d.status === "installing";
     $("upSkip").hidden = !d.hasUpdate || !!d.skipped;
     $("upUnskip").hidden = !d.hasUpdate || !d.skipped;
     $("upSkip").disabled = dis;
@@ -129,7 +129,7 @@
     if (d.releaseUrl) $("upRelease").href = d.releaseUrl;
 
     const tip = $("upTip");
-    if (d.pendingInstall) tip.textContent = "已计划更新：请保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后自动安装；重开 WPS 即为新版本。";
+    if (d.pendingInstall) tip.textContent = "已计划更新：请保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后自动安装；若退出后未自动开始（例如仍有残留进程），可直接再点「立即更新」。";
     else if (d.status === "installing") tip.textContent = "正在安装更新，请稍候；完成后请重新打开 WPS 与管理界面。";
     else if (d.downloaded && d.hasUpdate) tip.textContent = "更新包已下载并通过 SHA-256 校验。点「立即更新」：若 WPS 正在运行会记下计划，完全退出 WPS 后自动安装。";
     else if (d.wpsRunning && d.hasUpdate) tip.textContent = "检测到 WPS 正在运行：安装更新需先保存文档并完全退出 WPS（不会强制关闭 WPS）。";
