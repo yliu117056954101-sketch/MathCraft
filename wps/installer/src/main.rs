@@ -1,7 +1,7 @@
 //! MathCraft 离线安装/卸载器（单文件 exe，内嵌加载项与本地服务）
 //! 安装：把文件解到 %LOCALAPPDATA%\MathCraft，写 publish.xml、注册 HKCU 开机自启并启动本地服务；
 //! 并自动迁移旧版 FormulaPad（清理旧入口、旧自启项与旧目录）。
-//! 卸载：MathCraft-Setup-1.5.9.exe --uninstall（或 Windows 设置→应用→已安装的应用）
+//! 卸载：MathCraft-Setup-1.5.10.exe --uninstall（或 Windows 设置→应用→已安装的应用）
 #![windows_subsystem = "console"]
 
 mod payload_files;
@@ -21,10 +21,10 @@ use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const APP_NAME: &str = "MathCraft";
-const VERSION: &str = "1.5.9";
+const VERSION: &str = "1.5.10";
 const SERVICE_EXE: &str = "mathcraft-service.exe";
 const TRAY_EXE: &str = "mathcraft-tray.exe";
-const SETUP_EXE: &str = "MathCraft-Setup-1.5.9.exe";
+const SETUP_EXE: &str = "MathCraft-Setup-1.5.10.exe";
 const UNINSTALL_CMD: &str = "卸载MathCraft.cmd";
 const README_NAME: &str = "使用说明.txt";
 const PORT: u16 = 8799;
@@ -41,12 +41,48 @@ const PUBLISH_ENTRY: &str =
     "  <jspluginonline name=\"MathCraftWps\" type=\"wps\" url=\"http://127.0.0.1:8799/\" debug=\"\" enable=\"enable_dev\" install=\"null\"/>";
 const README: &str = include_str!("readme.txt");
 
+#[repr(C)]
+struct SystemTimeLocal {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    millis: u16,
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn SetConsoleOutputCP(cp: u32) -> i32;
     fn SetConsoleCP(cp: u32) -> i32;
     fn SetCurrentDirectoryW(path: *const u16) -> i32;
     fn MoveFileExW(existing: *const u16, new_name: *const u16, flags: u32) -> i32;
+    fn GetLocalTime(t: *mut SystemTimeLocal);
+}
+
+fn now_hms_ms() -> String {
+    let mut t = SystemTimeLocal {
+        year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, millis: 0,
+    };
+    unsafe { GetLocalTime(&mut t) };
+    format!("{:02}:{:02}:{:02}.{:03}", t.hour, t.minute, t.second, t.millis)
+}
+
+/// 安装日志：同时打印到 stdout 与追加写入 %LOCALAPPDATA%\MathCraft\updates\install.log（带时间戳）。
+/// 由更新服务拉起时 stdout 可能不可见，install.log 是事后定位的关键（服务也会把原始 stdout/stderr
+/// 重定向到 见 service 的 spawn_installer）。
+fn ilog(msg: &str) {
+    let line = format!("[{}] [install] {}", now_hms_ms(), msg);
+    println!("{}", line);
+    let p = install_dir().join("updates").join("install.log");
+    if let Some(par) = p.parent() {
+        let _ = fs::create_dir_all(par);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "{}", line);
+    }
 }
 
 #[link(name = "advapi32")]
@@ -377,9 +413,10 @@ fn stop_progress_server(handle: Option<thread::JoinHandle<()>>) {
 
 fn stop_service() {
     // 用 Win32 枚举 + TerminateProcess，不再调 taskkill（每次 ~10 秒，升级会卡几十秒）
-    procwin::kill_by_name(TRAY_EXE);
-    procwin::kill_by_name(SERVICE_EXE);
-    procwin::kill_by_name(LEGACY_SERVICE_EXE);
+    let nt = procwin::kill_by_name(TRAY_EXE);
+    let ns = procwin::kill_by_name(SERVICE_EXE);
+    let nl = procwin::kill_by_name(LEGACY_SERVICE_EXE);
+    let mut nport = 0usize;
     if let Some(out) = hidden("netstat", &["-ano", "-p", "tcp"]) {
         let text = String::from_utf8_lossy(&out.stdout);
         let port_tag = format!(":{}", PORT);
@@ -387,10 +424,15 @@ fn stop_service() {
             if line.contains(&port_tag) && line.to_ascii_uppercase().contains("LISTENING") {
                 if let Some(pid) = line.split_whitespace().last() {
                     kill_pid(pid);
+                    nport += 1;
                 }
             }
         }
     }
+    ilog(&format!(
+        "stop_service: tray={} service={} legacy={} port_owner={}",
+        nt, ns, nl, nport
+    ));
     thread::sleep(Duration::from_millis(250));
 }
 
@@ -800,24 +842,34 @@ fn install(silent: bool) {
 
     let dir = install_dir();
     if dir.as_os_str().is_empty() {
+        ilog("[错误] 找不到 LOCALAPPDATA 环境变量，无法确定安装目录。");
         println!("[错误] 找不到 LOCALAPPDATA 环境变量，无法确定安装目录。");
         pause_if_needed(silent);
         return;
     }
+    ilog(&format!("安装目录：{}", dir.display()));
     println!("安装目录：{}", dir.display());
     if let Err(e) = fs::create_dir_all(&dir) {
+        ilog(&format!("[错误] 创建安装目录失败：{}", e));
         println!("[错误] 创建安装目录失败：{}", e);
         pause_if_needed(silent);
         return;
     }
 
     // 停掉旧服务，避免文件占用/端口冲突；并清理旧版 FormulaPad 的自启项与目录
+    ilog("停止旧服务/托盘…");
     stop_service();
+    ilog("旧服务/托盘已停止，等待 300ms");
     thread::sleep(Duration::from_millis(300));
     // 旧服务已退出：临时接管 127.0.0.1:8799 回报安装进度（直到启动新服务前释放）
     let old_version = env::var("MATHCRAFT_UPDATE_FROM").unwrap_or_default();
     set_progress(1, 4, "正在准备安装…");
     let prog_handle = start_progress_server(old_version);
+    ilog(&format!(
+        "进度服务 {}（127.0.0.1:{}）",
+        if prog_handle.is_some() { "已接管" } else { "未能绑定" },
+        PORT
+    ));
     if cleanup_legacy_formulapad() {
         println!("已清理旧版 FormulaPad 残留（旧开机自启项与旧目录）");
     } else {
@@ -842,6 +894,7 @@ fn install(silent: bool) {
         let pct = 8 + (((idx + 1) * 54) / total_files) as u32;
         set_progress(2, pct.min(62), &format!("正在释放程序文件（{}/{}）…", idx + 1, total_files));
     }
+    ilog(&format!("已释放 {} 个文件", PAYLOAD.len()));
     println!("已释放 {} 个文件（公式引擎 WASM + 加载项界面 + 管理界面 + 本地服务 + 托盘 + CLI）", PAYLOAD.len());
 
     set_progress(3, 65, "正在写入使用说明与卸载入口…");
@@ -884,6 +937,7 @@ fn install(silent: bool) {
     }
 
     // 注册到 WPS
+    ilog("写入 WPS 加载项配置（publish.xml）…");
     set_progress(4, 76, "正在写入 WPS 加载项配置…");
     match write_publish_xml() {
         Ok(p) => println!("已写入 WPS 加载项配置：{}", p.display()),
@@ -913,6 +967,7 @@ fn install(silent: bool) {
     } else {
         println!("[提示] 未能写入「显示功能区分组名」设置；若MathCraft标签偏高，请在功能区空白处右键勾选该项");
     }
+    ilog("释放进度端口并启动新服务…");
     set_progress(5, 90, "正在启动本地服务…");
     // 释放 8799：让新服务可以绑定；之后前端轮询会直接命中新服务的 /update/status（显示新版本）
     stop_progress_server(prog_handle);
@@ -930,8 +985,10 @@ fn install(silent: bool) {
         }
     }
     if wait_health(6000) {
+        ilog("本地服务已就绪");
         println!("本地服务已就绪：http://127.0.0.1:{} （仅监听本机，不联网）", PORT);
     } else {
+        ilog("本地服务未在 6 秒内就绪");
         println!("[警告] 本地服务未在 6 秒内就绪，请查看日志：{}", dir.join("service.log").display());
     }
     if create_shortcuts(&dir) {
@@ -940,6 +997,7 @@ fn install(silent: bool) {
         println!("[提示] 快捷方式创建失败；可手动运行 {} --manage", tray.display());
     }
     start_tray(&dir);
+    ilog("快捷方式/托盘已处理，安装流程完成");
 
     let wps_n = wps_process_count();
     println!("\n------------- 安装完成，下一步 -------------");
@@ -1048,9 +1106,19 @@ fn main() {
     let uninstall_mode = args
         .iter()
         .any(|a| a == "--uninstall" || a == "/uninstall" || a == "-u");
+    ilog(&format!(
+        "安装器启动 v{} pid={} 参数={:?} from={} exe={} cwd={}",
+        VERSION,
+        std::process::id(),
+        args,
+        env::var("MATHCRAFT_UPDATE_FROM").unwrap_or_default(),
+        env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+        env::current_dir().map(|p| p.display().to_string()).unwrap_or_default()
+    ));
     if uninstall_mode {
         uninstall(silent);
     } else {
         install(silent);
     }
+    ilog("安装器退出");
 }

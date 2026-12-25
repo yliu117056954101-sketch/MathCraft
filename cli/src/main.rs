@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.5.9";
+const VERSION: &str = "1.5.10";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -1577,6 +1577,51 @@ fn cmd_doctor(a: &Args) -> Result<Value, String> {
         }
     }
 
+    // 5c) 更新状态（/update/status）：安装中/失败给出可操作提示（手动运行 updates 里的安装包）
+    let mut upd_problem: Option<String> = None;
+    if svc_ok {
+        if let Ok(t) = service_http_timeout("GET", "/update/status", "", 3) {
+            if let Ok(u) = serde_json::from_str::<Value>(&t) {
+                let cur = u.get("current").and_then(|v| v.as_str()).unwrap_or("?");
+                let latest = u.get("latest").and_then(|v| v.as_str()).unwrap_or("?");
+                let st = u.get("status").and_then(|v| v.as_str()).unwrap_or("?");
+                let status_at = u.get("statusAt").and_then(|v| v.as_i64()).unwrap_or(0);
+                let ipid = u.get("installerPid").and_then(|v| v.as_u64()).unwrap_or(0);
+                let age = if status_at > 0 { cli_now().saturating_sub(status_at).max(0) } else { 0 };
+                let extra = if status_at > 0 { format!("，已持续 {}", fmt_age(age)) } else { String::new() };
+                let pid_txt = if ipid > 0 { format!("，安装器 pid={}", ipid) } else { String::new() };
+                lines.push(format!(
+                    "【更新状态】当前 v{}，最新 v{}，状态 {}{}{}",
+                    cur, latest, st, extra, pid_txt
+                ));
+                let setup = u.get("installerPath").and_then(|v| v.as_str()).unwrap_or("");
+                let setup_hint = if setup.is_empty() {
+                    "updates 文件夹里的 MathCraft-Setup-<最新版>.exe".to_string()
+                } else {
+                    format!("\"{}\"", setup)
+                };
+                if st == "error" {
+                    let msg = u.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                    lines.push(format!("    错误信息：{}", msg));
+                    let _ = setup;
+                    upd_problem = Some("更新失败（可按提示手动运行 updates 里的 Setup 安装包 --silent）".to_string());
+                } else if st == "installing" && age >= 25 {
+                    lines.push(format!(
+                        "    注意：更新停在「正在安装」已 {}，安装器可能已退出（可先看 %LOCALAPPDATA%\\MathCraft\\updates\\install.log）；请手动运行 {} --silent，或重新运行 updates 里的安装包",
+                        fmt_age(age),
+                        setup_hint
+                    ));
+                    upd_problem = Some("更新停在正在安装，安装器可能已退出，可手动运行 updates 里的安装包".to_string());
+                } else if st == "installing" {
+                    lines.push(format!(
+                        "    正在安装：若长时间（>25 秒）无变化，可手动运行 {} --silent（日志见 updates\\install.log）",
+                        setup_hint
+                    ));
+                }
+            }
+        }
+    }
+
     // 6) 结论
     if conclusion.is_empty() {
         conclusion = "ℹ 诊断未发现明确异常；若 WPS 里仍无 MathCraft 选项卡，请完全退出所有 WPS 进程后重开并复测。".to_string();
@@ -1584,6 +1629,10 @@ fn cmd_doctor(a: &Args) -> Result<Value, String> {
     if let Some(dp) = &docx_problem {
         let base = conclusion.trim_end_matches(['。', '；']).to_string();
         conclusion = format!("{}；另：{}。", base, dp);
+    }
+    if let Some(up) = &upd_problem {
+        let base = conclusion.trim_end_matches(['。', '；']).to_string();
+        conclusion = format!("{}；另：{}。", base, up);
     }
     lines.push(String::new());
     lines.push(format!("【结论】{}", conclusion));

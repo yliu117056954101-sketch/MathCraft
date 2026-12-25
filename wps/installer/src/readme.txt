@@ -1,5 +1,19 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.5.9 · Windows 64 位 · 离线安装包
+版本 1.5.10 · Windows 64 位 · 离线安装包
+
+1.5.10 更新要点（更新安装失败兜底：不再卡在「正在安装 0%」；安装日志 install.log）
+  · 安装日志：安装器把启动参数/pid、停止旧服务、进度端口、释放文件、publish.xml、启动服务、退出等阶段
+    写入 %LOCALAPPDATA%\MathCraft\updates\install.log（带时间戳）；服务把安装器 stdout/stderr 追加到
+    updates\install-raw.log（含启动分隔行），早期退出/崩溃不再完全无记录。
+  · 失败兜底：服务监视安装器子进程——若安装器提前退出而旧服务仍在运行（正常成功时安装器会先结束旧服务），
+    约 0.2 秒内把状态置为 error，消息含退出码、运行时长、日志尾部与手动安装命令
+    （"…\updates\MathCraft-Setup-<版本>.exe" --silent，或双击该安装包）；45 秒仍未接管也会置 error。
+    面板显示「出错」、进度条隐藏、按钮恢复可点；可再点「立即更新」重试，或按提示手动安装。
+  · /update/status 新增 statusAt（最近状态变化时间）与 installerPid；doctor 新增【更新状态】段：
+    status=error 显示错误信息；installing 超过 25 秒提示「安装器可能已退出」并给出手动运行路径。
+  · 若更新仍停在或报「安装失败：…退出码 5…」：这是服务所在环境限制了它派生子进程（安装器在启动阶段即被终止，
+    连 main 都没进）；请按提示手动运行 updates 文件夹里的 MathCraft-Setup-<版本>.exe --silent（或双击），
+    2~4 秒即可装好，装完更新面板自动恢复。正常开机自启的服务不受影响。
 
 1.5.9 更新要点（文档公式基线自检 + fix-baseline 补齐统计 + 第三方生成器约定）
   · mathcraft-cli doctor --docx 文件.docx：除服务/WPS 加载诊断外，新增【公式基线】检查——列出
@@ -387,8 +401,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.5.9 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.9。
+  update --skip 1.5.10 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.10。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

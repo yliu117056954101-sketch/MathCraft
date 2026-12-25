@@ -3,7 +3,7 @@
 //! 设置保存在安装目录 update.json：autoCheck / autoDownload / autoInstall / skipVersion / pendingInstall。
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -31,6 +31,10 @@ static DL_TOTAL: AtomicU64 = AtomicU64::new(0);
 struct Runtime {
     status: String, // idle / checking / downloading / downloaded / installing / error
     message: String,
+    /// 最近一次状态变化时间（/update/status 的 statusAt；doctor 判断 installing 是否卡住）
+    status_at: i64,
+    /// 当前安装器进程 pid（成功接管服务的新安装器会结束本进程；本进程仍活着且子进程已退出即失败）
+    installer_pid: Option<u32>,
     latest: String,
     release_url: String,
     setup_name: String,
@@ -168,6 +172,10 @@ fn set_status(status: &str, message: &str) {
     if let Ok(mut r) = rt().lock() {
         r.status = status.to_string();
         r.message = message.to_string();
+        r.status_at = now_secs();
+        if status != "installing" {
+            r.installer_pid = None;
+        }
     }
 }
 
@@ -640,20 +648,135 @@ fn wps_running() -> bool {
     crate::diag::wps_running()
 }
 
+fn log_tail(path: &Path, max_lines: usize) -> String {
+    let txt = match fs::read(path) {
+        Ok(b) => String::from_utf8_lossy(&b).to_string(),
+        Err(_) => return String::new(),
+    };
+    let lines: Vec<&str> = txt
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with("====="))
+        .collect();
+    let from = lines.len().saturating_sub(max_lines);
+    lines[from..].join(" | ")
+}
+
+/// 启动更新安装器，并监视它是否真的开始安装：
+/// - stdout/stderr 追加写入 updates\install-raw.log；安装器自己的阶段日志写 updates\install.log；
+/// - 成功时安装器会先结束旧服务（本进程），监视线程随之消失；
+/// - 若子进程提前退出而本服务仍存活（例如受限环境里子进程在启动阶段即被终止，退出码 5），
+///   立即把状态置为 error，附退出码、日志尾部和手动安装命令，面板恢复可点。
 fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
     let exe = installer_path(base, ver);
+    let udir = updates_dir(base);
+    let _ = fs::create_dir_all(&udir);
+    let raw_path = udir.join("install-raw.log");
     let mut cmd = Command::new(&exe);
-    cmd.arg("--silent")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .current_dir(base);
+    cmd.arg("--silent").stdin(Stdio::null());
+    match fs::OpenOptions::new().create(true).append(true).open(&raw_path) {
+        Ok(mut f) => {
+            let _ = writeln!(f, "\n===== [{}] 服务启动安装器：{} ————", now_secs(), exe.display());
+            match f.try_clone() {
+                Ok(f2) => {
+                    cmd.stdout(Stdio::from(f)).stderr(Stdio::from(f2));
+                }
+                Err(_) => {
+                    cmd.stdout(Stdio::from(f)).stderr(Stdio::null());
+                }
+            }
+        }
+        Err(_) => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+    cmd.current_dir(base);
     // 供安装器在接管 8799 端口期间回报安装进度（旧版本号用于面板显示「当前版本」）
     cmd.env("MATHCRAFT_UPDATE_FROM", CURRENT);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let child = cmd.spawn().map_err(|e| format!("启动安装程序失败：{}", e))?;
-    Ok(child.id())
+    let mut child = cmd.spawn().map_err(|e| format!("启动安装程序失败（{}）：{}", exe.display(), e))?;
+    let pid = child.id();
+    if let Ok(mut r) = rt().lock() {
+        r.installer_pid = Some(pid);
+    }
+    let b3 = base.to_path_buf();
+    let v3 = ver.to_string();
+    let raw3 = raw_path.clone();
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(st)) => {
+                    let ms = started.elapsed().as_millis();
+                    let still_installing = rt().lock().map(|r| r.status == "installing").unwrap_or(false);
+                    let code_txt = match st.code() {
+                        Some(c) => format!("退出码 {}", c),
+                        None => "被系统终止".to_string(),
+                    };
+                    let ilog_p = updates_dir(&b3).join("install.log");
+                    let a = log_tail(&ilog_p, 3);
+                    let b = log_tail(&raw3, 2);
+                    let tail = if a.is_empty() { b } else if b.is_empty() { a } else { format!("{} | {}", a, b) };
+                    let setup = installer_path(&b3, &v3).display().to_string();
+                    let code_hint = if st.code() == Some(5) {
+                        "退出码 5 常见于服务运行在受限/沙箱环境（子进程在启动阶段即被系统终止），手动运行即可。"
+                    } else {
+                        ""
+                    };
+                    log(
+                        &b3,
+                        &format!(
+                            "安装器 pid={} 提前退出（{}，约 {}ms）{}",
+                            pid,
+                            code_txt,
+                            ms,
+                            if still_installing { "；安装未完成，状态置为 error" } else { "" }
+                        ),
+                    );
+                    if still_installing {
+                        let msg = format!(
+                            "安装失败：安装器（pid={}）在 {:.1} 秒后退出（{}）{}，旧服务仍在运行、程序文件未更新。{}请手动运行：\"{}\" --silent（或双击该安装包），完成后重新打开更新面板。日志：{} / {}",
+                            pid,
+                            ms as f64 / 1000.0,
+                            code_txt,
+                            if tail.is_empty() { String::new() } else { format!("；日志尾部：{}", tail) },
+                            code_hint,
+                            setup,
+                            ilog_p.display(),
+                            raw3.display()
+                        );
+                        set_status("error", &msg);
+                    }
+                    break;
+                }
+                Ok(None) => {
+                    if started.elapsed() >= Duration::from_secs(45) {
+                        let still_installing = rt().lock().map(|r| r.status == "installing").unwrap_or(false);
+                        if still_installing {
+                            let setup = installer_path(&b3, &v3).display().to_string();
+                            log(&b3, &format!("安装器 pid={} 超过 45 秒仍未完成，状态置为 error", pid));
+                            set_status(
+                                "error",
+                                &format!(
+                                    "安装超时：安装器（pid={}）已运行 45 秒仍未接管服务/完成安装。请保存文档后手动运行 \"{}\" --silent，并查看 {}。",
+                                    pid,
+                                    setup,
+                                    updates_dir(&b3).join("install.log").display()
+                                ),
+                            );
+                        }
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => {
+                    log(&b3, &format!("等待安装器 pid={} 退出失败：{}", pid, e));
+                    break;
+                }
+            }
+        }
+    });
+    Ok(pid)
 }
 
 fn do_install(base: &Path) -> Result<(), String> {
@@ -755,6 +878,8 @@ fn status_json() -> String {
         "skipped": skipped,
         "downloaded": downloaded,
         "status": status,
+        "statusAt": r.status_at,
+        "installerPid": r.installer_pid,
         "message": r.message,
         "downloadBytes": dl_done,
         "downloadTotal": dl_total,
@@ -873,7 +998,11 @@ pub fn init(base_dir: PathBuf) {
             let want_install = cfg.auto_install || cfg.pending_install;
             if want_install && !ACTING.load(Ordering::SeqCst) {
                 let ver = cfg.latest_version.clone();
-                let installing = rt().lock().map(|r| r.status == "installing").unwrap_or(false);
+                // 上次自动安装失败（状态 error）不每 4 秒无脑重试；用户手动点「立即更新」或重新检查后再试
+                let installing = rt()
+                    .lock()
+                    .map(|r| r.status == "installing" || r.status == "error")
+                    .unwrap_or(false);
                 if !installing
                     && !ver.is_empty()
                     && newer(&ver, CURRENT)

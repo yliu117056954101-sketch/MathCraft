@@ -184,6 +184,7 @@
     const tip = $("upTip");
     if (d.pendingInstall) tip.textContent = "已计划更新：请保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后自动安装；若退出后未自动开始（例如仍有残留进程），可直接再点「立即更新」。";
     else if (d.status === "installing") tip.textContent = "正在安装更新，请稍候；完成后请重新打开 WPS 与管理界面。";
+    else if (d.status === "error") tip.textContent = "上次更新未完成：请按上方提示手动运行 updates 文件夹里的安装包（--silent 或双击），完成后重开管理界面；也可再点「立即更新」重试。";
     else if (d.downloaded && d.hasUpdate) tip.textContent = "更新包已下载并通过 SHA-256 校验。点「立即更新」：若 WPS 正在运行会记下计划，完全退出 WPS 后自动安装。";
     else if (d.wpsRunning && d.hasUpdate) tip.textContent = "检测到 WPS 正在运行：安装更新需先保存文档并完全退出 WPS（不会强制关闭 WPS）。";
     else tip.textContent = "提示：安装更新需先保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后会自动完成。";

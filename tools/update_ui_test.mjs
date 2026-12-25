@@ -15,9 +15,9 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 
 // 模拟服务状态
 const st = {
-  ok: true, current: '1.5.9', latest: '1.5.10', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.5.10（当前 v1.5.9）', wpsRunning: true, pendingInstall: false,
-  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.10',
+  ok: true, current: '1.5.10', latest: '1.5.11', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.5.11（当前 v1.5.10）', wpsRunning: true, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.11',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
@@ -25,7 +25,7 @@ const st = {
   addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
 };
 const diag = {
-  ok: true, name: 'MathCraft', version: '1.5.9', port: 8799,
+  ok: true, name: 'MathCraft', version: '1.5.10', port: 8799,
   addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
   wpsProcesses: [{ pid: 100, startedAt: 1789999000, hasWindow: true, residual: false },
@@ -101,7 +101,7 @@ const fail = (m) => { throw new Error(m); };
 await page.goto(PAGE_URL);
 await page.waitForFunction('window.__formulaReady === true', null, { timeout: 30000 });
 await page.waitForTimeout(500);
-await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.5.10"', null, { timeout: 5000 });
+await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.5.11"', null, { timeout: 5000 });
 
 // 1) 顶栏按钮与小红点
 const dotVisible = await page.evaluate('!document.getElementById("upDot").hidden');
@@ -131,7 +131,7 @@ const init = await page.evaluate(() => ({
   tip: document.getElementById('upTip').textContent,
 }));
 console.log('2) 初始面板:', JSON.stringify(init));
-if (init.cur !== 'v1.5.9' || init.latest !== 'v1.5.10') fail('版本显示错误');
+if (init.cur !== 'v1.5.10' || init.latest !== 'v1.5.11') fail('版本显示错误');
 if (!init.ac || init.ad || init.ai) fail('默认开关应为 自动检查开 / 自动下载关 / 自动安装关');
 if (!init.bl) fail('行内基线对齐开关默认应勾选');
 if (init.disDownload || !init.disInstall || init.skipHidden || !init.unskipHidden) fail('按钮初始状态不对');
@@ -290,6 +290,26 @@ if (prog9.hidden || !prog9.txt.includes('安装进度 52%') || !prog9.txt.includ
 }
 await page.screenshot({ path: `${OUT}/up5_installing_progress.png` });
 console.log('9) 安装进度条：52% + 阶段文案 + 步骤 2/5');
+
+// 10) 安装器提前退出 → status=error：显示退出码与手动安装路径，按钮恢复可点、进度条隐藏
+st.status = 'error';
+st.installPercent = -1;
+st.installPhase = '';
+st.message = '安装失败：安装器（pid=1234）在 0.1 秒后退出（退出码 5），旧服务仍在运行、程序文件未更新。请手动运行："C:////Users////x////AppData////Local////MathCraft////updates////MathCraft-Setup-1.5.11.exe" --silent（或双击该安装包），完成后重新打开更新面板。';
+st.downloaded = true; st.hasUpdate = true;
+await page.waitForTimeout(1400);
+const err10 = await page.evaluate(() => ({
+  state: document.getElementById('upState').textContent,
+  msg: document.getElementById('upMsg').textContent,
+  disInstall: document.getElementById('upInstall').disabled,
+  progHidden: document.getElementById('upProg').hidden,
+  tip: document.getElementById('upTip').textContent,
+}));
+if (!err10.state.includes('出错') || !err10.msg.includes('安装失败') || !err10.msg.includes('退出码 5') || !err10.msg.includes('手动运行') || err10.disInstall || !err10.progHidden || !err10.tip.includes('手动运行')) {
+  fail('安装失败 error 状态显示不对: ' + JSON.stringify(err10));
+}
+await page.screenshot({ path: `${OUT}/up6_install_error.png` });
+console.log('10) 安装失败兜底：状态=出错，显示退出码与手动安装路径，立即更新恢复可点，进度条隐藏');
 console.log('pageerrors:', JSON.stringify(errors));
 if (errors.length) fail('页面错误: ' + errors.join(' | '));
 console.log('UPDATE UI TEST PASSED');
