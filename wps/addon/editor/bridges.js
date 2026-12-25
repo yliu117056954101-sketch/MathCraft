@@ -216,8 +216,35 @@
         } catch (e2) {}
       }
       const altTried = this._writeAlt(sh, encodeFormulaAlt({ latex: f.latex, fontSize: f.fontSize, display: f.display }));
+      await this._applyBaseline(sh, f);
       console.info("MathCraft: inserted shape, alt fields:", altTried.join(","));
       return sh;
+    }
+
+    /** 行内公式基线对齐：InlineShape 底边默认坐在正文基线上，直接插入会整体偏高；
+     *  用字符位置 Font.Position（磅，负值=下移）把图片按 PNG 底边到公式基线的距离 belowBaselinePt 下移。
+     *  行间公式（display）不处理。先试 sh.Range.Font，失败再选中图片后改 Selection.Font。 */
+    async _applyBaseline(sh, f) {
+      const pt = Number(f.belowBaselinePt);
+      if (f.display || !isFinite(pt) || pt < 0.5) return false;
+      // WPS 的 Font.Position 为整数磅（写 -2.37 读回是 -2，小数会被截掉），先四舍五入再取负
+      const lower = -Math.round(pt);
+      try {
+        if (sh.Range && sh.Range.Font) {
+          sh.Range.Font.Position = lower;
+          return true;
+        }
+      } catch (e) {}
+      try {
+        if (sh.Select) await sh.Select();
+        const sel = this.app.Selection;
+        if (sel && sel.Font) {
+          sel.Font.Position = lower;
+          return true;
+        }
+      } catch (e) {}
+      console.warn("MathCraft: Font.Position 不可用，行内公式基线未下移", pt);
+      return false;
     }
 
     /** 关掉文档重绘，避免插图→改尺寸→删旧图 过程中间态在页面上闪动（顿挫感来源） */

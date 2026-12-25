@@ -415,6 +415,22 @@ pub unsafe extern "C" fn render_latex(ptr: *const u8, len: usize, px: f32, displ
     }
 }
 
+/// LaTeX → 尺寸/基线 JSON（与 render_latex 同参数渲染）：{width,height,belowBaselinePx}
+/// 行内公式对齐正文基线用：图片底边默认坐在文字基线上，需要按 belowBaselinePx 把图片下移。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn render_metrics(ptr: *const u8, len: usize, px: f32, display: i32) -> *mut u8 {
+    let s = unsafe { read_str(ptr, len) };
+    let node = eqx::latex::parse_latex(&s);
+    let font = Font::shared_math();
+    match eqx::render::render_node_png(&node, font, px, display != 0, 12.0) {
+        Ok(img) => put_str(format!(
+            "{{\"width\":{},\"height\":{},\"belowBaselinePx\":{:.3}}}",
+            img.width, img.height, img.below_baseline_px
+        )),
+        Err(_) => put_str(String::from("{}")),
+    }
+}
+
 // ---------- 编辑器状态 ----------
 
 fn style_of(display: bool) -> Style {

@@ -1,9 +1,14 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.2.0 · Windows 64 位 · 离线安装包
+版本 1.2.1 · Windows 64 位 · 离线安装包
+
+1.2.1 更新要点
+  · 行内公式与正文基线对齐：写回时按公式基线以下高度（belowBaselinePt）给图片所在字符设置
+    Font.Position（负值下移、取整磅），行内公式不再整体偏高；行间公式不变
+  · 旧文档里已插入的公式请单击它后点一次「确定」即可刷新为对齐版本（新插入/替换自动生效）
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.2.0.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.2.1.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -27,7 +32,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.2.0.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.2.1.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -71,7 +76,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 四、卸载
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 · 运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd（或
-  「MathCraft-Setup-1.2.0.exe --uninstall」）。
+  「MathCraft-Setup-1.2.1.exe --uninstall」）。
 · 卸载会：停止本地服务、删除开机自启项、从 publish.xml 移除 MathCraftWps、
   删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
 

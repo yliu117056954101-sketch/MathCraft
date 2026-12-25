@@ -588,6 +588,15 @@
     const wpx = dv.getUint32(16);
     const hpx = dv.getUint32(20);
     const dataUrl = await blobToDataUrl(new Blob([png], { type: "image/png" }));
+    // 行内公式基线对齐：PNG 底边到公式基线的像素数 → 目标字号下的磅值（行间不处理）
+    let belowBaselinePt = 0;
+    if (!state.display) {
+      try {
+        const mt = eqx.renderMetrics(norm, 288, false);
+        const px = Number(mt && mt.belowBaselinePx) || 0;
+        belowBaselinePt = Math.round(((px * state.fontSize) / 288) * 100) / 100;
+      } catch (e) { belowBaselinePt = 0; }
+    }
     return {
       latex: norm,
       display: state.display,
@@ -598,6 +607,7 @@
       pngHeight: hpx,
       widthPt: (wpx / 288) * state.fontSize,
       heightPt: (hpx / 288) * state.fontSize,
+      belowBaselinePt,
     };
   }
 

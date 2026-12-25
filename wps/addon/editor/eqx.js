@@ -59,6 +59,14 @@
       return this._withStr(latex, (p, l) => this._takeBytes(this.x.render_latex(p, l, px, display ? 1 : 0)));
     }
 
+    /** 与 renderLatex 同参数渲染后的尺寸/基线信息：{ width, height, belowBaselinePx } */
+    renderMetrics(latex, px, display) {
+      return this._withStr(latex, (p, l) => {
+        const txt = this._takeStr(this.x.render_metrics(p, l, px, display ? 1 : 0));
+        try { return JSON.parse(txt || "{}"); } catch (e) { return {}; }
+      });
+    }
+
     // ---- 编辑器状态 ----
     reset() { this.x.ed_reset(); }
     setLatex(s) { this._withStr(s, (p, l) => this.x.ed_set_latex(p, l)); }

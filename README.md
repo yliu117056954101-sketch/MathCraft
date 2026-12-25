@@ -5,7 +5,7 @@ MathCraft 是一个本地离线的公式编辑器：**LaTeX 源码输入 + 实�
 
 - 引擎内核（`engine/`）是纯 Rust 的 `eqx` crate：LaTeX 子集解析 → 排版 → 渲染 PNG；可被其它外壳复用。
 - WPS 版外壳在 `wps/`：`eqx → WASM`、任务窗格网页、本地服务（127.0.0.1:8799）、离线安装器。
-- 当前版本：**1.2.0**（`v1.2.0` tag）。
+- 当前版本：**1.2.1**（`v1.2.1` tag）。
 
 ## 目录结构
 
@@ -52,10 +52,10 @@ MathCraft/
 
 ## 安装 / 卸载
 
-- 安装（先完全退出 WPS）：`MathCraft-Setup-1.2.0.exe`（静默：`--silent`）。
+- 安装（先完全退出 WPS）：`MathCraft-Setup-1.2.1.exe`（静默：`--silent`）。
   - 解到 `%LOCALAPPDATA%\MathCraft`；写 `%APPDATA%\kingsoft\wps\jsaddons\publish.xml`（加载项名 `MathCraftWps`，旧条目清掉）；
   - 注册开机自启 `HKCU\...\Run\MathCraftService`；拉起本地服务 8799；开启 WPS 文字「显示功能区分组名」（保证自定义选项卡与内置选项卡等高）。
-- 卸载：`%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd` 或 `MathCraft-Setup-1.2.0.exe --uninstall`。
+- 卸载：`%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd` 或 `MathCraft-Setup-1.2.1.exe --uninstall`。
 - 浏览器本地预览（不需要 WPS）：
   ```bash
   cd wps/addon
@@ -82,7 +82,7 @@ node source_layout_test.mjs     # 400px / 320px 任务窗格布局截图
 
 `engine/` 是独立的 `eqx` crate（只依赖 `tiny-skia`、`ttf-parser`）：
 - 本机路径依赖：`eqx = { path = "<...>/MathCraft/engine" }`
-- 或 git 依赖：`eqx = { git = "<repo>", tag = "v1.2.0", package = "eqx" }`
+- 或 git 依赖：`eqx = { git = "<repo>", tag = "v1.2.1", package = "eqx" }`
 
 ## 版本约定
 
