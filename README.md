@@ -6,6 +6,7 @@ MathCraft 是一个本地离线的公式编辑器：**LaTeX 源码输入 + 实�
 - 引擎内核（`engine/`）是纯 Rust 的 `eqx` crate：LaTeX 子集解析 → 排版 → 渲染 PNG；可被其它外壳复用。
 - WPS 版外壳在 `wps/`：`eqx → WASM`、任务窗格网页、本地服务（127.0.0.1:8799）、离线安装器。
 - 当前版本：**1.4.1**（`v1.4.1` tag）。
+- **PES 绑定**：`project-id: 1512b8`（本地专家库 `1512b8-MathCraft`，一项目一专家）。
 
 ## 背景：为什么会有 MathCraft
 
