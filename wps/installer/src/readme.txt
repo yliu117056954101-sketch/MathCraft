@@ -1,5 +1,12 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.5.10 · Windows 64 位 · 离线安装包
+版本 1.5.11 · Windows 64 位 · 离线安装包
+
+1.5.11 更新要点（空版本：仅版本号 +1，用于验证在线更新链路）
+  · 本版无功能改动（与 1.5.10 相同，仅版本号 1.5.10→1.5.11），用于另一台电脑从 1.5.10 走一遍在线更新：
+    面板「检查更新」→「下载更新」（进度条）→「立即更新」（安装进度 / 安装器）→ 服务重启 → 面板显示 v1.5.11。
+  · 若所在环境限制服务派生子进程（安装器秒退、退出码 5），1.5.10 起面板会直接报「安装失败…退出码 5…」
+    并给出手动运行 updates\MathCraft-Setup-1.5.11.exe --silent 的命令；照做即可完成升级，
+    过程记录见 updates\install.log / install-raw.log 与 service.log。
 
 1.5.10 更新要点（更新安装失败兜底：不再卡在「正在安装 0%」；安装日志 install.log）
   · 安装日志：安装器把启动参数/pid、停止旧服务、进度端口、释放文件、publish.xml、启动服务、退出等阶段
@@ -401,8 +408,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.5.10 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.10。
+  update --skip 1.5.11 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.11。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
