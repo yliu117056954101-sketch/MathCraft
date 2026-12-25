@@ -41,6 +41,8 @@ struct Config {
     auto_check: bool,
     auto_download: bool,
     auto_install: bool,
+    /// 行内公式基线对齐（用 run 级 w:position 把图片按公式深度下移）；异常环境可关闭
+    baseline_align: bool,
     skip_version: String,
     pending_install: bool,
     last_checked_at: i64,
@@ -53,6 +55,7 @@ impl Default for Config {
             auto_check: true,
             auto_download: false,
             auto_install: false,
+            baseline_align: true,
             skip_version: String::new(),
             pending_install: false,
             last_checked_at: 0,
@@ -121,6 +124,9 @@ impl Config {
         if let Some(b) = v.get("autoInstall").and_then(|x| x.as_bool()) {
             c.auto_install = b;
         }
+        if let Some(b) = v.get("baselineAlign").and_then(|x| x.as_bool()) {
+            c.baseline_align = b;
+        }
         if let Some(s) = v.get("skipVersion").and_then(|x| x.as_str()) {
             c.skip_version = s.to_string();
         }
@@ -141,6 +147,7 @@ impl Config {
             "autoCheck": self.auto_check,
             "autoDownload": self.auto_download,
             "autoInstall": self.auto_install,
+            "baselineAlign": self.baseline_align,
             "skipVersion": self.skip_version,
             "pendingInstall": self.pending_install,
             "lastCheckedAt": self.last_checked_at,
@@ -730,6 +737,7 @@ fn status_json() -> String {
             "autoCheck": cfg.auto_check,
             "autoDownload": cfg.auto_download,
             "autoInstall": cfg.auto_install,
+            "baselineAlign": cfg.baseline_align,
             "skipVersion": cfg.skip_version,
         },
     })
@@ -755,6 +763,7 @@ fn apply_config(base: &Path, body: &str) -> Result<(), String> {
     parse_bool(&v, "autoCheck", &mut cfg.auto_check);
     parse_bool(&v, "autoDownload", &mut cfg.auto_download);
     parse_bool(&v, "autoInstall", &mut cfg.auto_install);
+    parse_bool(&v, "baselineAlign", &mut cfg.baseline_align);
     if let Some(b) = v.get("pendingInstall").and_then(|x| x.as_bool()) {
         cfg.pending_install = b;
     }

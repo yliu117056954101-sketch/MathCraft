@@ -1,5 +1,24 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.4.1 · Windows 64 位 · 离线安装包
+版本 1.4.2 · Windows 64 位 · 离线安装包
+
+1.4.2 更新要点
+  · 修复 1.4.1 及更早版本在 WPS 里插入行内公式时把「字符位置」误设到整篇正文与段落标记的问题：
+    旧写法（对图片 Range/Selection 设 Font.Position）在部分 WPS 环境会把所有正文文字一起下沉
+    （保存后每个文字 run 与段落标记都带 w:position，如 -10），且不随删除公式消失。现在编辑器只对
+    「公式图片所在的那一个字符」设置基线偏移，并在设置前后校验相邻正文文字的字符位置；一旦发现
+    被 WPS 扩散到正文，立即把字符位置回滚为 0 并放弃本次下移（公式略高、正文不受损）。
+    · 仍用 run 级 w:position 实现下移：分式/根号等有基线以下内容，单靠 PNG 透明底边无法让它们在
+      正文基线以下正确显示；直接写 OOXML 的 w:position（mathcraft-cli 一直如此）经实测 WPS 识别正确。
+  · 新增「行内公式基线对齐」开关：任务窗格右上角「更新」面板底部，默认开；异常环境可关闭，
+    关闭后新公式不再写 w:position（底部可能略高），不影响正文；设置存 update.json 的 baselineAlign。
+  · 新增修复命令（救回被旧版污染的文档）：
+      mathcraft-cli fix-baseline --docx IN.docx --out OUT.docx（或 --in-place）
+    自动删除正文文字 run 与段落标记（w:pPr/w:rPr）上被误写的 w:position，并按公式实际深度重写
+    每个 MathCraft 公式 run 的 w:position（行间公式清掉）。也可在 WPS 里手动清：Ctrl+A →
+    右键「字体」→「字符间距」→ 位置选「标准」→ 确定（已有公式保存后需再单击公式点一次确定）。
+  · mathcraft-cli insert/replace 新增 --no-baseline（不写 w:position）；修复空关系文件
+    （自闭合 <Relationships/>）时追加关系产生非法 XML 的问题。
+  · 1.4.1 的内置 HTTPS 更新联网（直连 → 环境代理 → 系统代理）、窄窗格版本徽标等全部保留。
 
 1.4.1 更新要点
   · 修复升级到 1.4.0 后点「更新 / 立即检查」报「网络请求失败（curl 退出码 Some(5)）」、状态一直是
@@ -31,7 +50,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 1.3.3 更新要点
   · 新增系统卸载入口：Windows「设置 → 应用 → 已安装的应用」中出现「MathCraft 公式编辑器」，
     可直接点卸载（当前用户级，无需管理员）；卸载会停服务、删开机自启、清 publish.xml 条目、删安装目录
-  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.4.1.exe --uninstall 仍可用
+  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.4.2.exe --uninstall 仍可用
   · 升级安装时自动清理安装目录里旧版本安装器副本（MathCraft-Setup-1.x.exe），不再越攒越多
 
 1.3.2 更新要点
@@ -64,7 +83,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.4.1.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.4.2.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -88,7 +107,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.4.1.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.4.2.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -140,7 +159,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 方式一（推荐）：Windows「设置 → 应用 → 已安装的应用」里找到「MathCraft 公式编辑器」→ 卸载。
   也可以在「控制面板 → 程序和功能」里找到它（当前用户安装，无需管理员）。
 方式二：运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd。
-方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.4.1.exe --uninstall
+方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.4.2.exe --uninstall
   （加 --silent 可静默卸载）。
 · 卸载会：停止本地服务（8799）、删除开机自启项、从 publish.xml 移除 MathCraftWps、
   注销系统卸载入口、删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
@@ -194,6 +213,9 @@ MathCraft 公式编辑器 · WPS 文字加载项
   - 若 WPS 未运行：立即静默覆盖安装并重启服务。
 · 更新来源：GitHub Release（yliu117056954101-sketch/MathCraft），下载后会核对该版本的
   SHA256SUMS.txt；缺少校验信息或校验失败会拒绝安装并报错。
+· 行内公式基线对齐（更新面板底部开关，默认开）：开启时新插入的行内公式只在公式图片 run 上写
+  w:position 做基线下移；若遇到异常排版可关闭，之后新公式不再下移（底部略高，正文不受影响）。
+  设置存 update.json 的 baselineAlign，可随时再打开。
 · 需要能访问 GitHub；若下载失败可稍后重试（设置与已下载文件保留在 update.json / updates\）。
 · 联网方式（1.4.1 起）：不再调用外部 curl.exe，改用内置 HTTPS 客户端，按顺序尝试
   ① 直连（忽略一切代理设置）→ ② 环境代理（HTTPS_PROXY / ALL_PROXY 等环境变量）→
@@ -201,8 +223,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.4.1 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.4.1。
+  update --skip 1.4.2 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.4.2。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
@@ -221,7 +243,12 @@ MathCraft 公式编辑器 · WPS 文字加载项
   或查看 %LOCALAPPDATA%\MathCraft\service.log 里带 [update] 的最近几行；
   常见原因是这台机器只能经代理访问 GitHub——把代理配到 Windows「Internet 选项」或
   HTTPS_PROXY 环境变量后重启服务（或重开 WPS）再试即可。
-· 任务窗格较窄时标题只显示「公式编辑器 v1.4.1」：鼠标悬停标题可看完整标题；版本徽标始终可见。
+· 任务窗格较窄时标题只显示「公式编辑器 v1.4.2」：鼠标悬停标题可看完整标题；版本徽标始终可见。
+· 行内公式偏高/偏低，或旧版（≤1.4.1）把正文文字整体下沉了：
+  - 被旧版污染的文档用 mathcraft-cli fix-baseline 一键清理（见 1.4.2 更新要点），或在 WPS 里
+    Ctrl+A →「字体」→「字符间距」→ 位置「标准」清除；已有公式保存后重新单击→确定一次会按新规则写位置；
+  - 新插入的公式若仍异常，可在「更新」面板底部关闭「行内公式基线对齐」开关（新公式不再写字符位置），
+    并把 update/status 与 service.log 发给作者排查。
 · 想让 agent/脚本不弹窗往 docx 写公式：用上面的 mathcraft-cli（不需要打开 WPS）。
 · 升级/重装：退出 WPS 后重新运行新版安装包即可覆盖安装。
 · 兼容性：实测于 WPS 文字个人版 12.1.0.30321（Win10 x64）；使用系统自带

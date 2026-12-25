@@ -23,7 +23,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.4.1";
+const VERSION: &str = "1.4.2";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -57,7 +57,11 @@ fn run(args: &[String]) -> i32 {
         "replace" => cmd_replace(&a),
         "list" | "formulas" => cmd_list(&a),
         "update" => cmd_update(&a),
-        _ => Err(format!("未知命令：{}（可用：list / insert / replace / render / update）", cmd)),
+        "fix-baseline" => cmd_fix_baseline(&a),
+        _ => Err(format!(
+            "未知命令：{}（可用：list / insert / replace / render / fix-baseline / update）",
+            cmd
+        )),
     };
     match r {
         Ok(v) => {
@@ -77,11 +81,12 @@ fn print_help() {
 
 用法：
   mathcraft-cli list    --docx FILE
-  mathcraft-cli insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display]
+  mathcraft-cli insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display] [--no-baseline]
                         [--at end | --after "文字" | --para N | --cell R,C]
   mathcraft-cli replace --docx IN (--out OUT | --in-place) --latex NEW
-                        (--index N | --match "旧LaTeX") [--size 12] [--display | --inline]
+                        (--index N | --match "旧LaTeX") [--size 12] [--display | --inline] [--no-baseline]
   mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display]
+  mathcraft-cli fix-baseline --docx IN (--out OUT | --in-place)
   mathcraft-cli update  [--check | --download | --install]
                         [--auto-check on|off] [--auto-download on|off] [--auto-install on|off]
                         [--skip VER | --clear-skip]
@@ -104,8 +109,12 @@ fn print_help() {
   · 表格：list 会列出表格内公式（inTable/row/col），replace 可按 index 或 match 替换表格内公式。
   · replace：--index N 按 list 的序号替换；--match 按旧公式 LaTeX 精确匹配第一个。
     新公式默认沿用旧公式的字号/行内行间，可用 --size / --display / --inline 覆盖。
-  · 写入 PNG 内嵌在 word/media/，alt 写 formula:v1:<base64 JSON>，行内公式按基线写 w:position，
-    之后在 WPS 里单击公式仍可用 MathCraft 任务窗格编辑。
+  · 写入 PNG 内嵌在 word/media/，alt 写 formula:v1:<base64 JSON>，行内公式只给公式图片所在 run 写
+    w:position（按基线深度下移），之后在 WPS 里单击公式仍可用 MathCraft 任务窗格编辑。
+    --no-baseline：不写 w:position（公式底部贴基线、略高；用于个别排版异常环境）。
+  · fix-baseline：修复被旧版（≤1.4.1）编辑器误伤的行内基线残留——删除正文文字 run 与段落标记
+    (w:pPr/w:rPr) 上被错写的 w:position，并按公式实际深度重写每个公式 run 的正确 w:position
+    （行间公式清掉 w:position）。建议先 --out 输出副本核对，再替换原文件。
   · 成功输出一行 JSON；失败 stderr 报错并非 0 退出。"#
     );
 }
@@ -846,6 +855,10 @@ impl Ctx {
         );
         if let Some(p) = self.rels.rfind("</Relationships>") {
             self.rels.insert_str(p, &rel);
+        } else if let Some(p) = self.rels.rfind("/>") {
+            // 自闭合的空 <Relationships .../>（合法 OOXML）：展开成对标签后再追加关系
+            let repl = format!(">{}{}</Relationships>", rel, "");
+            self.rels.replace_range(p..p + 2, &repl);
         } else {
             self.rels.push_str(&rel);
         }
@@ -1190,7 +1203,10 @@ fn cmd_insert(a: &Args) -> Result<Value, String> {
     let anchor = parse_anchor(a)?;
     let input = Path::new(docx_in);
     let mut ctx = Ctx::load(input)?;
-    let r = render_formula(latex, size, display)?;
+    let mut r = render_formula(latex, size, display)?;
+    if a.has("no-baseline") {
+        r.pos_half_pt = 0;
+    }
     let (rid, media) = ctx.alloc_image(&r.png);
     let id = ctx.next_docpr();
     let alt = encode_alt(latex, size as i64, display);
@@ -1332,7 +1348,10 @@ fn cmd_replace(a: &Args) -> Result<Value, String> {
     } else {
         h.display
     };
-    let r = render_formula(new_latex, size, display)?;
+    let mut r = render_formula(new_latex, size, display)?;
+    if a.has("no-baseline") {
+        r.pos_half_pt = 0;
+    }
     let (rid, media) = ctx.alloc_image(&r.png);
     let id = ctx.next_docpr();
     let alt = encode_alt(new_latex, size as i64, display);
@@ -1363,6 +1382,348 @@ fn cmd_replace(a: &Args) -> Result<Value, String> {
     }))
 }
 
+// ---------------- fix-baseline：清理被旧版编辑器误写的字符位置，重写公式 run 的基线 ----------------
+
+#[derive(Default)]
+struct FixStats {
+    formulas: usize,
+    formula_fixed: usize,
+    formula_cleared: usize,
+    text_runs_cleaned: usize,
+    paragraph_marks_cleaned: usize,
+    removed_positions: usize,
+}
+
+/// 删除 XML 片段里所有 `<w:position .../>` 标签（仅匹配标签名后的空白/斜杠/'>'，不误伤近似名）
+fn remove_positions_in(s: &str) -> (String, usize) {
+    if !s.contains("<w:position") {
+        return (s.to_string(), 0);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    let mut n = 0usize;
+    while let Some(p) = find_from(s, i, "<w:position") {
+        let after = s.as_bytes().get(p + "<w:position".len()).copied().unwrap_or(b'>');
+        if !matches!(after, b' ' | b'/' | b'>') {
+            let keep_end = p + "<w:position".len();
+            out.push_str(&s[i..keep_end]);
+            i = keep_end;
+            continue;
+        }
+        out.push_str(&s[i..p]);
+        match tag_end(s.as_bytes(), p + 1) {
+            Some(te) => {
+                i = te + 1;
+                n += 1;
+            }
+            None => {
+                i = p + 1;
+            }
+        }
+    }
+    out.push_str(&s[i..]);
+    (out, n)
+}
+
+/// 重写一个公式 run：保留其它 rPr 属性，只把 `<w:position>` 换成 expected（None 则删掉）
+fn fix_formula_run(run: &str, expected: Option<i64>) -> Result<(String, usize), String> {
+    if !run.starts_with("<w:r") || !run.ends_with("</w:r>") {
+        return Err("公式 run 结构异常（不是 <w:r>…</w:r>）".into());
+    }
+    let open_end = tag_end(run.as_bytes(), 1).ok_or("公式 run 起始标签不完整")? + 1;
+    let head = &run[..open_end];
+    let body = &run[open_end..run.len() - "</w:r>".len()];
+    let (rpr_part, rest) = if body.starts_with("<w:rPr") {
+        let te = tag_end(body.as_bytes(), 1).ok_or("公式 rPr 标签不完整")?;
+        let is_self = body[..=te].trim_end().ends_with("/>");
+        let rpr_end = if is_self {
+            te + 1
+        } else {
+            let p = find_from(body, te + 1, "</w:rPr>").ok_or("公式 rPr 缺少结束标签")?;
+            p + "</w:rPr>".len()
+        };
+        (&body[..rpr_end], &body[rpr_end..])
+    } else {
+        ("", body)
+    };
+    let (clean, removed) = remove_positions_in(rpr_part);
+    let pos_tag = expected
+        .map(|v| format!("<w:position w:val=\"{}\"/>", v))
+        .unwrap_or_default();
+    let new_rpr = if rpr_part.is_empty() {
+        if pos_tag.is_empty() {
+            String::new()
+        } else {
+            format!("<w:rPr>{}</w:rPr>", pos_tag)
+        }
+    } else if clean.trim_end().ends_with("/>") {
+        if pos_tag.is_empty() {
+            String::new()
+        } else {
+            let t = clean.trim_end();
+            let cut = t.len() - 2;
+            format!("{}>{}{}</w:rPr>", t[..cut].trim_end(), pos_tag, "")
+        }
+    } else if clean == "<w:rPr></w:rPr>" {
+        if pos_tag.is_empty() {
+            String::new()
+        } else {
+            format!("<w:rPr>{}</w:rPr>", pos_tag)
+        }
+    } else {
+        // 放在 rPr 末尾（rFonts 等之后，符合 w:rPr 子元素顺序；无其它属性时即唯一子元素）
+        let close_at = clean.rfind("</w:rPr>").ok_or("公式 rPr 结构异常")?;
+        format!("{}{}{}", &clean[..close_at], pos_tag, &clean[close_at..])
+    };
+    Ok((format!("{}{}{}</w:r>", head, new_rpr, rest), removed))
+}
+
+/// 扫描 `<w:r>` 文本 run（不匹配 `<w:rPr` / `<w:rFonts` 等）
+fn scan_runs(xml: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while let Some(p) = find_from(xml, i, "<w:r") {
+        let after = xml.as_bytes().get(p + 4).copied().unwrap_or(0);
+        if !matches!(after, b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/') {
+            i = p + 4;
+            continue;
+        }
+        let open_end = match tag_end(xml.as_bytes(), p + 1) {
+            Some(t) => t + 1,
+            None => break,
+        };
+        let end = match find_from(xml, open_end, "</w:r>") {
+            Some(e) => e + "</w:r>".len(),
+            None => break,
+        };
+        out.push((p, end));
+        i = end;
+    }
+    out
+}
+
+/// 扫描 `<w:pPr>…</w:pPr>` 块（段落标记的 rPr 在其中）
+fn scan_ppr_blocks(xml: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while let Some(p) = find_from(xml, i, "<w:pPr") {
+        let after = xml.as_bytes().get(p + 6).copied().unwrap_or(0);
+        if !matches!(after, b'>' | b' ') {
+            i = p + 6;
+            continue;
+        }
+        let open_end = match tag_end(xml.as_bytes(), p + 1) {
+            Some(t) => t + 1,
+            None => break,
+        };
+        let end = match find_from(xml, open_end, "</w:pPr>") {
+            Some(e) => e + "</w:pPr>".len(),
+            None => break,
+        };
+        out.push((p, end));
+        i = end;
+    }
+    out
+}
+
+/// 修复文档 XML：
+/// - 每个 MathCraft 公式 run 按实际渲染深度重写基线（行内 `-2*round(belowBaselinePt)`，行间无）；
+/// - 其它文本 run 与段落标记 `w:pPr/w:rPr` 里被旧版错误扩散写入的 `<w:position>` 全部删除。
+fn fix_baseline_xml(xml: &str) -> Result<(String, FixStats), String> {
+    let mut stats = FixStats::default();
+    let hits = scan_formulas(xml);
+    stats.formulas = hits.len();
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut protected: Vec<(usize, usize)> = Vec::new();
+    for h in &hits {
+        if h.run_start >= h.run_end || h.run_end > xml.len() {
+            return Err("公式 run 范围异常".into());
+        }
+        let size = h.size.clamp(5, 96) as f32;
+        let r = render_formula(&h.latex, size, h.display)?;
+        let expected = if h.display || r.pos_half_pt == 0 {
+            None
+        } else {
+            Some(r.pos_half_pt)
+        };
+        let run = &xml[h.run_start..h.run_end];
+        let old_pos = find_position(run);
+        let (new_run, removed) = fix_formula_run(run, expected)?;
+        stats.removed_positions += removed;
+        if old_pos != expected {
+            if expected.is_some() {
+                stats.formula_fixed += 1;
+            } else {
+                stats.formula_cleared += 1;
+            }
+        }
+        edits.push((h.run_start, h.run_end, new_run));
+        protected.push((h.run_start, h.run_end));
+    }
+    for (rs, re) in scan_runs(xml) {
+        if protected.iter().any(|&(a, b)| rs < b && re > a) {
+            continue;
+        }
+        let run = &xml[rs..re];
+        // 非公式的图形/对象 run（文本框、图片等）不碰；只清理纯文字 run 上被误写的字符位置
+        if run.contains("<w:drawing") || run.contains("<w:pict") || run.contains("<w:object") {
+            continue;
+        }
+        let (new_run, removed) = remove_positions_in(run);
+        if removed > 0 {
+            stats.text_runs_cleaned += 1;
+            stats.removed_positions += removed;
+            edits.push((rs, re, new_run));
+        }
+    }
+    for (ps, pe) in scan_ppr_blocks(xml) {
+        let ppr = &xml[ps..pe];
+        let (new_ppr, removed) = remove_positions_in(ppr);
+        if removed > 0 {
+            stats.paragraph_marks_cleaned += 1;
+            stats.removed_positions += removed;
+            edits.push((ps, pe, new_ppr));
+        }
+    }
+    edits.sort_by_key(|e| e.0);
+    let mut out = xml.to_string();
+    for (s, e, repl) in edits.into_iter().rev() {
+        if s > e || e > out.len() {
+            return Err("内部错误：XML 编辑区间越界".into());
+        }
+        out.replace_range(s..e, &repl);
+    }
+    Ok((out, stats))
+}
+
+fn cmd_fix_baseline(a: &Args) -> Result<Value, String> {
+    let docx_in = a.need("docx")?;
+    let in_place = a.has("in-place");
+    let out = a.get("out");
+    if !in_place && out.is_none() {
+        return Err("需要 --out OUT.docx（或 --in-place 原地修改）".into());
+    }
+    let input = Path::new(docx_in);
+    let mut ctx = Ctx::load(input)?;
+    let (xml, stats) = fix_baseline_xml(&ctx.doc_xml)?;
+    ctx.doc_xml = xml;
+    let written = ctx.save(input, out.map(Path::new), in_place)?;
+    Ok(json!({
+        "ok": true,
+        "action": "fix-baseline",
+        "docx": written.display().to_string(),
+        "formulas": stats.formulas,
+        "formulaRunsFixed": stats.formula_fixed,
+        "formulaRunsCleared": stats.formula_cleared,
+        "textRunsCleaned": stats.text_runs_cleaned,
+        "paragraphMarksCleaned": stats.paragraph_marks_cleaned,
+        "removedPositions": stats.removed_positions,
+    }))
+}
+
 fn round2(v: f32) -> f64 {
     ((v as f64) * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_positions_basic() {
+        let s = r#"<w:rPr><w:rFonts w:ascii="宋体"/><w:position w:val="-10"/><w:sz w:val="24"/></w:rPr>"#;
+        let (out, n) = remove_positions_in(s);
+        assert_eq!(n, 1);
+        assert!(!out.contains("w:position"));
+        assert!(out.contains(r#"<w:rFonts w:ascii="宋体"/>"#));
+        assert!(out.contains(r#"<w:sz w:val="24"/>"#));
+        // 不被近似名误伤
+        let s2 = r#"<w:rPr><w:positionX w:val="1"/></w:rPr>"#;
+        let (out2, n2) = remove_positions_in(s2);
+        assert_eq!(n2, 0);
+        assert_eq!(out2, s2);
+    }
+
+    #[test]
+    fn fix_formula_run_shapes() {
+        let body = r#"<w:drawing><x/></w:drawing>"#;
+        // 无 rPr → 新建 rPr
+        let (r, n) = fix_formula_run(&format!("<w:r>{}</w:r>", body), Some(-10)).unwrap();
+        assert_eq!(n, 0);
+        assert!(r.starts_with(r#"<w:r><w:rPr><w:position w:val="-10"/></w:rPr><w:drawing>"#));
+        // 旧 position 被替换，其它 rPr 属性保留
+        let old = format!(
+            r#"<w:r><w:rPr><w:rFonts w:ascii="宋体"/><w:position w:val="-4"/></w:rPr>{}</w:r>"#,
+            body
+        );
+        let (r2, n2) = fix_formula_run(&old, Some(-10)).unwrap();
+        assert_eq!(n2, 1);
+        assert!(r2.contains(r#"<w:rFonts w:ascii="宋体"/><w:position w:val="-10"/>"#));
+        assert!(!r2.contains(r#"w:val="-4""#));
+        // expected=None → 删除 position
+        let (r3, n3) = fix_formula_run(&old, None).unwrap();
+        assert_eq!(n3, 1);
+        assert!(!r3.contains("w:position"));
+        assert!(r3.contains(r#"<w:rFonts w:ascii="宋体"/></w:rPr>"#));
+        // 只有 position 的 rPr → 清空后整段 rPr 移除
+        let only = format!(r#"<w:r><w:rPr><w:position w:val="-4"/></w:rPr>{}</w:r>"#, body);
+        let (r4, _) = fix_formula_run(&only, None).unwrap();
+        assert_eq!(r4, format!("<w:r>{}</w:r>", body));
+        // 自闭合空 rPr → 展开后放 position
+        let sc = format!(r#"<w:r><w:rPr w:rsidR="1"/>{}</w:r>"#, body);
+        let (r5, _) = fix_formula_run(&sc, Some(-4)).unwrap();
+        assert!(r5.starts_with(r#"<w:r><w:rPr w:rsidR="1"><w:position w:val="-4"/></w:rPr>"#));
+    }
+
+    fn polluted_doc(formula: &str, size: i64, display: bool) -> String {
+        let alt = encode_alt(formula, size, display);
+        format!(
+            r#"<w:document><w:body><w:p><w:pPr><w:rPr><w:position w:val="-10"/></w:rPr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="宋体"/><w:position w:val="-10"/></w:rPr><w:t>你好</w:t></w:r><w:r><w:drawing><wp:inline><wp:docPr id="1" name="MathCraft Formula 1" descr="{alt}"/><a:graphic/></wp:inline></w:drawing></w:r></w:p><w:p><w:r><w:rPr><w:position w:val="-10"/></w:rPr><w:t>第二行</w:t></w:r></w:p></w:body></w:document>"#,
+            alt = alt
+        )
+    }
+
+    #[test]
+    fn fix_baseline_repairs_pollution() {
+        let xml = polluted_doc("c = a + b", 12, false);
+        let (fixed, st) = fix_baseline_xml(&xml).unwrap();
+        assert_eq!(st.formulas, 1);
+        assert_eq!(st.formula_fixed, 1);
+        assert_eq!(st.text_runs_cleaned, 2);
+        assert_eq!(st.paragraph_marks_cleaned, 1);
+        assert_eq!(st.removed_positions, 3);
+        // 正文文字与段落标记都不再有 w:position
+        assert!(fixed.contains(r#"<w:pPr><w:rPr></w:rPr></w:pPr>"#));
+        assert!(fixed.contains(r#"<w:rFonts w:ascii="宋体"/></w:rPr><w:t>你好</w:t>"#));
+        assert!(fixed.contains(r#"<w:rPr></w:rPr><w:t>第二行</w:t>"#));
+        // 公式 run 写回正确深度（c = a + b @12pt：belowBaselinePt=1.51 → -2pt → -4 半磅）
+        assert!(fixed.contains(r#"<w:r><w:rPr><w:position w:val="-4"/></w:rPr><w:drawing>"#));
+        // 幂等：再修一遍不再变化
+        let (again, st2) = fix_baseline_xml(&fixed).unwrap();
+        assert_eq!(again, fixed);
+        assert_eq!(st2.text_runs_cleaned, 0);
+        assert_eq!(st2.paragraph_marks_cleaned, 0);
+        assert_eq!(st2.formula_fixed, 0);
+    }
+
+    #[test]
+    fn fix_baseline_display_formula_clears_position() {
+        // 行间公式不应有 w:position（旧版误写时也要清掉）
+        let xml = polluted_doc(r"\frac{a}{b}+\sqrt{x}+1", 12, true);
+        let (fixed, st) = fix_baseline_xml(&xml).unwrap();
+        assert_eq!(st.formula_fixed, 0);
+        assert_eq!(st.formula_cleared, 0); // 公式 run 本来就没有 position，无需 clear
+        assert!(fixed.contains(r#"<w:r><w:drawing>"#));
+        assert!(!fixed.contains("w:position"));
+    }
+
+    #[test]
+    fn fix_baseline_big_formula_gets_minus_ten() {
+        let xml = polluted_doc(r"\frac{a}{b}+\sqrt{x}+1", 12, false);
+        let (fixed, st) = fix_baseline_xml(&xml).unwrap();
+        assert_eq!(st.formula_fixed, 1);
+        // \frac{a}{b}+\sqrt{x}+1 @12pt：belowBaselinePt=5.43 → -5pt → -10 半磅
+        assert!(fixed.contains(r#"<w:r><w:rPr><w:position w:val="-10"/></w:rPr><w:drawing>"#));
+        assert_eq!(fixed.matches("w:position").count(), 1);
+    }
 }

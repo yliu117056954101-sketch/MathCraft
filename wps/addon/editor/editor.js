@@ -579,6 +579,15 @@
 
   // ---------- 导出 / 提交 ----------
 
+  // 行内基线对齐开关（/update/status 的 config.baselineAlign，默认开；取不到时按开处理）
+  function baselineAlignEnabled() {
+    try {
+      return !(UP && UP.data && UP.data.config && UP.data.config.baselineAlign === false);
+    } catch (e) {
+      return true;
+    }
+  }
+
   async function exportFormula(norm) {
     const eqx = state.eqx;
     const rawPng = eqx.renderLatex(norm, 288, state.display);
@@ -589,9 +598,9 @@
     const wpx = dv.getUint32(16);
     const hpx = dv.getUint32(20);
     const dataUrl = await blobToDataUrl(new Blob([png], { type: "image/png" }));
-    // 行内公式基线对齐：PNG 底边到公式基线的像素数 → 目标字号下的磅值（行间不处理）
+    // 行内公式基线对齐：PNG 底边到公式基线的像素数 → 目标字号下的磅值（行间/关闭开关时不下移）
     let belowBaselinePt = 0;
-    if (!state.display) {
+    if (!state.display && baselineAlignEnabled()) {
       try {
         const mt = eqx.renderMetrics(norm, 288, false);
         const px = Number(mt && mt.belowBaselinePx) || 0;
@@ -997,6 +1006,7 @@
     $("upAutoCheck").checked = !!(d.config && d.config.autoCheck);
     $("upAutoDownload").checked = !!(d.config && d.config.autoDownload);
     $("upAutoInstall").checked = !!(d.config && d.config.autoInstall);
+    if ($("upBaselineAlign")) $("upBaselineAlign").checked = !(d.config && d.config.baselineAlign === false);
     const working = d.status === "checking" || d.status === "downloading" || d.status === "installing";
     const dis = !!UP.busy || working;
     $("upCheck").disabled = dis;
@@ -1078,6 +1088,7 @@
     $("upAutoCheck").addEventListener("change", () => setCfg("upAutoCheck", "autoCheck"));
     $("upAutoDownload").addEventListener("change", () => setCfg("upAutoDownload", "autoDownload"));
     $("upAutoInstall").addEventListener("change", () => setCfg("upAutoInstall", "autoInstall"));
+    if ($("upBaselineAlign")) $("upBaselineAlign").addEventListener("change", () => setCfg("upBaselineAlign", "baselineAlign"));
     $("upCheck").addEventListener("click", () => {
       $("upCheck").blur();
       upAction("/update/check", {}, $("upCheck"));

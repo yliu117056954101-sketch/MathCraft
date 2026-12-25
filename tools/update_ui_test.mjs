@@ -15,11 +15,11 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 
 // 模拟服务状态
 const st = {
-  ok: true, current: '1.4.1', latest: '1.4.2', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.4.2（当前 v1.4.1）', wpsRunning: true, pendingInstall: false,
+  ok: true, current: '1.4.2', latest: '1.4.3', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.4.3（当前 v1.4.2）', wpsRunning: true, pendingInstall: false,
   lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.4.2',
   installerPath: '',
-  config: { autoCheck: true, autoDownload: false, autoInstall: false, skipVersion: '' },
+  config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
 };
 const calls = [];
 await page.route('**/update/**', async (route) => {
@@ -34,6 +34,7 @@ await page.route('**/update/**', async (route) => {
     if (body.autoCheck !== undefined) st.config.autoCheck = !!body.autoCheck;
     if (body.autoDownload !== undefined) st.config.autoDownload = !!body.autoDownload;
     if (body.autoInstall !== undefined) st.config.autoInstall = !!body.autoInstall;
+    if (body.baselineAlign !== undefined) st.config.baselineAlign = !!body.baselineAlign;
     if (body.skipVersion !== undefined) { st.config.skipVersion = body.skipVersion; st.skipped = st.config.skipVersion === st.latest; st.message = '新版本 v' + st.latest + ' 已被跳过（可在更新设置里恢复）'; }
     if (body.clearSkip) { st.config.skipVersion = ''; st.skipped = false; st.message = '发现新版本 v' + st.latest + '（当前 v' + st.current + '）'; }
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
@@ -62,7 +63,7 @@ const fail = (m) => { throw new Error(m); };
 await page.goto(PAGE_URL);
 await page.waitForFunction('window.__formulaReady === true', null, { timeout: 30000 });
 await page.waitForTimeout(500);
-await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.4.2"', null, { timeout: 5000 });
+await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.4.3"', null, { timeout: 5000 });
 
 // 1) 顶栏按钮与小红点
 const dotVisible = await page.evaluate('!document.getElementById("upDot").hidden');
@@ -83,6 +84,7 @@ const init = await page.evaluate(() => ({
   ac: document.getElementById('upAutoCheck').checked,
   ad: document.getElementById('upAutoDownload').checked,
   ai: document.getElementById('upAutoInstall').checked,
+  bl: document.getElementById('upBaselineAlign').checked,
   disCheck: document.getElementById('upCheck').disabled,
   disDownload: document.getElementById('upDownload').disabled,
   disInstall: document.getElementById('upInstall').disabled,
@@ -91,10 +93,20 @@ const init = await page.evaluate(() => ({
   tip: document.getElementById('upTip').textContent,
 }));
 console.log('2) 初始面板:', JSON.stringify(init));
-if (init.cur !== 'v1.4.1' || init.latest !== 'v1.4.2') fail('版本显示错误');
+if (init.cur !== 'v1.4.2' || init.latest !== 'v1.4.3') fail('版本显示错误');
 if (!init.ac || init.ad || init.ai) fail('默认开关应为 自动检查开 / 自动下载关 / 自动安装关');
+if (!init.bl) fail('行内基线对齐开关默认应勾选');
 if (init.disDownload || !init.disInstall || init.skipHidden || !init.unskipHidden) fail('按钮初始状态不对');
 await page.screenshot({ path: `${OUT}/up2_panel_initial.png` });
+
+// 2b) 行内公式基线对齐开关（默认开；可单独关闭）
+await page.uncheck('#upBaselineAlign');
+await page.waitForTimeout(400);
+if (!calls.some((c) => c.path === '/update/config' && c.body.baselineAlign === false)) fail('未发送 baselineAlign=false');
+await page.check('#upBaselineAlign');
+await page.waitForTimeout(400);
+if (!calls.some((c) => c.path === '/update/config' && c.body.baselineAlign === true)) fail('未发送 baselineAlign=true');
+console.log('2b) 基线对齐开关：关闭/恢复 → baselineAlign false/true 已 POST');
 
 // 3) 开关：自动下载
 await page.check('#upAutoDownload');

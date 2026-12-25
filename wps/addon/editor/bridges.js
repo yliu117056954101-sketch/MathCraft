@@ -221,6 +221,11 @@
         if (sel && sel.Range) range = sel.Range;
       } catch (e) { range = null; }
       if (!range) throw new Error("取不到当前文档选区（请先在文档正文中定位光标再点「确定」）");
+      let caret = -1;
+      try {
+        const n = Number(range.Start);
+        if (isFinite(n)) caret = n;
+      } catch (e) {}
       const tryAdd = async (fileName, link, save) =>
         await shapes.AddPicture({ FileName: fileName, LinkToFile: link, SaveWithDocument: save, Range: range });
 
@@ -266,34 +271,124 @@
         } catch (e2) {}
       }
       const altTried = this._writeAlt(sh, encodeFormulaAlt({ latex: f.latex, fontSize: f.fontSize, display: f.display }));
-      await this._applyBaseline(sh, f);
+      await this._applyBaseline(sh, f, caret);
       console.info("MathCraft: inserted shape, alt fields:", altTried.join(","));
       return sh;
     }
 
-    /** 行内公式基线对齐：InlineShape 底边默认坐在正文基线上，直接插入会整体偏高；
-     *  用字符位置 Font.Position（磅，负值=下移）把图片按 PNG 底边到公式基线的距离 belowBaselinePt 下移。
-     *  行间公式（display）不处理。先试 sh.Range.Font，失败再选中图片后改 Selection.Font。 */
-    async _applyBaseline(sh, f) {
+    /** 行内公式基线对齐：只给「插图所在的那一个字符」设 Font.Position（磅，负值=下移），
+     *  即 -round(belowBaselinePt)；display 行间公式不处理。
+     *
+     * 兼容性（1.4.2 起）：部分 WPS 环境里直接改 sh.Range.Font.Position（或 sh.Select() 后改
+     * Selection.Font.Position）会把字符位置应用到整篇正文和段落标记上，导致正文文字整体下沉、
+     * 且残留在正文 run / w:pPr 里很难清。这里改为：
+     *   1) 只接受「恰好 1 个字符且是插图占位符 \uFFFC」的范围（绝不使用整篇/多字符范围）；
+     *   2) 优先用插入前记录的光标位置构造 doc.Range(caret, caret+1)，再校验；
+     *   3) 设置前后对比相邻正文文字的 Font.Position，并检查整篇是否都变成该值（扩散检测）；
+     *      一旦发现扩散，立刻把整篇字符位置回滚为 0 并放弃本次下移（公式略高好过把文档改坏）。 */
+    async _applyBaseline(sh, f, caret) {
       const pt = Number(f.belowBaselinePt);
       if (f.display || !isFinite(pt) || pt < 0.5) return false;
-      // WPS 的 Font.Position 为整数磅（写 -2.37 读回是 -2，小数会被截掉），先四舍五入再取负
       const lower = -Math.round(pt);
+      const doc = this._activeDoc();
+      if (!doc) return false;
+      let docEnd = 0;
+      try { docEnd = Number(doc.Content.End); } catch (e) { docEnd = 0; }
+      const textOf = (r) => {
+        try {
+          const t = r && r.Text;
+          return typeof t === "string" ? t : null;
+        } catch (e) { return null; }
+      };
+      const isObjChar = (r) => {
+        // WPS 12.1 实测：Range.Text 对嵌入图片返回 "/"（不是 \uFFFC），不能靠文本判断；
+        // Range.InlineShapes.Count 才是可靠判据（插图范围 = 1）。
+        try {
+          if (r && r.InlineShapes) {
+            const n = Number(r.InlineShapes.Count);
+            if (isFinite(n)) return n === 1;
+          }
+        } catch (e) {}
+        const t = textOf(r);
+        if (t === null || t.length === 0) return false;
+        return t.replace(/[\uFFFC\r\n\s]/g, "") === "";
+      };
+      const mk = (tag, a, b) => {
+        if (!isFinite(a) || !isFinite(b) || b - a !== 1 || a < 0 || (docEnd > 0 && b > docEnd + 1)) return null;
+        try {
+          const r = doc.Range(a, b);
+          return isObjChar(r) ? { tag, r } : null;
+        } catch (e) { return null; }
+      };
+      const pos = Number(caret);
+      const cands = [];
+      const seen = {};
+      const add = (c) => {
+        if (!c) return;
+        try {
+          const k = Number(c.r.Start) + ":" + Number(c.r.End);
+          if (seen[k]) return;
+          seen[k] = 1;
+          cands.push(c);
+        } catch (e) {}
+      };
+      if (isFinite(pos) && pos >= 0) {
+        add(mk("docRange@" + pos, pos, pos + 1));
+        add(mk("docRange@" + (pos - 1), pos - 1, pos));
+      }
       try {
-        if (sh.Range && sh.Range.Font) {
-          sh.Range.Font.Position = lower;
-          return true;
+        const r = sh && sh.Range;
+        if (r) add(mk("shRange", Number(r.Start), Number(r.End)));
+      } catch (e) {}
+      if (!cands.length) {
+        console.warn("MathCraft: 行内公式基线未下移（找不到单字符插图范围）", pt);
+        return false;
+      }
+      // 防扩散探针：插入点左侧正文文字的字符位置（设置前后应保持不变）
+      let probe = null, probeBefore = null;
+      try {
+        if (isFinite(pos) && pos > 0) {
+          const p0 = doc.Range(pos - 1, pos);
+          if (!isObjChar(p0)) {
+            const v = Number(p0.Font.Position);
+            if (isFinite(v)) { probe = p0; probeBefore = v; }
+          }
         }
       } catch (e) {}
-      try {
-        if (sh.Select) await sh.Select();
-        const sel = this.app.Selection;
-        if (sel && sel.Font) {
-          sel.Font.Position = lower;
-          return true;
+      const rollback = (why) => {
+        try { doc.Content.Font.Position = 0; } catch (e) {}
+        console.warn("MathCraft: 行内公式基线对齐被 WPS 扩散到正文，已回滚字符位置（" + why + "）", pt);
+      };
+      for (const c of cands) {
+        let back = null;
+        try {
+          c.r.Font.Position = lower;
+          back = Number(c.r.Font.Position);
+        } catch (e) {}
+        // 无论设置/读回是否成功，都先做扩散检查：有些 WPS 环境把范围设成图片却把整篇正文改了，
+        // 且图片自身读回仍是 0 —— 只看读回值会漏掉这种污染。
+        let polluted = null;
+        if (probe && probeBefore !== null) {
+          try {
+            const after = Number(probe.Font.Position);
+            if (isFinite(after) && after !== probeBefore) {
+              polluted = c.tag + " probe " + probeBefore + "→" + after;
+            }
+          } catch (e) {}
         }
-      } catch (e) {}
-      console.warn("MathCraft: Font.Position 不可用，行内公式基线未下移", pt);
+        if (!polluted) {
+          try {
+            const all = Number(doc.Content.Font.Position);
+            if (all === lower) polluted = c.tag + " whole=" + all;
+          } catch (e) {}
+        }
+        if (polluted) {
+          rollback(polluted);
+          return false;
+        }
+        if (back === lower) return true;
+      }
+      console.warn("MathCraft: 行内公式基线未下移（Font.Position 不可用或未生效）", pt);
       return false;
     }
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>公式编辑器 · MathCraft 1.4.1（WPS 加载项）</title>
+  <title>公式编辑器 · MathCraft 1.4.2（WPS 加载项）</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="editor/editor.css" />
 </head>
@@ -11,7 +11,7 @@
   <div id="app">
     <div class="topbar">
       <span class="brand" aria-hidden="true">ƒx</span>
-      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.4.1（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.4.1</span></span>
+      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.4.2（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.4.2</span></span>
       <span class="subtitle" id="subtitle">初始化中…</span>
       <button id="btnUpdate" class="up-btn" type="button" title="检查更新与自动更新设置">更新<span id="upDot" class="up-dot" hidden></span></button>
     </div>
@@ -110,6 +110,7 @@
       <label class="up-chk"><input type="checkbox" id="upAutoCheck" /> 自动检查更新（启动后与每 24 小时）</label>
       <label class="up-chk"><input type="checkbox" id="upAutoDownload" /> 自动下载更新包（后台下载并校验 SHA-256）</label>
       <label class="up-chk"><input type="checkbox" id="upAutoInstall" /> 自动安装更新（仅当 WPS 完全退出时执行，不会强关 WPS）</label>
+      <label class="up-chk" title="默认开启：用字符位置（run 级 w:position）把行内公式图片按基线深度下移，使公式与正文基线对齐。若遇到排版异常可关闭，新插入的公式将不再下移（底部可能略高），正文不受影响。"><input type="checkbox" id="upBaselineAlign" /> 行内公式基线对齐（关闭后新公式不再下移，底部可能略高）</label>
       <div class="up-actions">
         <button id="upCheck" type="button">立即检查</button>
         <button id="upDownload" type="button">下载更新</button>
