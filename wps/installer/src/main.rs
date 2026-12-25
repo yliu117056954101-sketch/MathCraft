@@ -1,7 +1,7 @@
 //! MathCraft 离线安装/卸载器（单文件 exe，内嵌加载项与本地服务）
 //! 安装：把文件解到 %LOCALAPPDATA%\MathCraft，写 publish.xml、注册 HKCU 开机自启并启动本地服务；
 //! 并自动迁移旧版 FormulaPad（清理旧入口、旧自启项与旧目录）。
-//! 卸载：MathCraft-Setup-1.3.1.exe --uninstall
+//! 卸载：MathCraft-Setup-1.3.2.exe --uninstall
 #![windows_subsystem = "console"]
 
 mod payload_files;
@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const APP_NAME: &str = "MathCraft";
-const VERSION: &str = "1.3.1";
+const VERSION: &str = "1.3.2";
 const SERVICE_EXE: &str = "mathcraft-service.exe";
-const SETUP_EXE: &str = "MathCraft-Setup-1.3.1.exe";
+const SETUP_EXE: &str = "MathCraft-Setup-1.3.2.exe";
 const UNINSTALL_CMD: &str = "卸载MathCraft.cmd";
 const README_NAME: &str = "使用说明.txt";
 const PORT: u16 = 8799;
@@ -425,7 +425,7 @@ fn install(silent: bool) {
         }
     }
     // 卸载入口
-    let bat = "@echo off\r\ncd /d \"%~dp0\"\r\n\"%~dp0MathCraft-Setup-1.3.1.exe\" --uninstall\r\n";
+    let bat = "@echo off\r\ncd /d \"%~dp0\"\r\n\"%~dp0MathCraft-Setup-1.3.2.exe\" --uninstall\r\n";
     let _ = fs::write(dir.join(UNINSTALL_CMD), bat.as_bytes());
 
     // 注册到 WPS
@@ -472,6 +472,7 @@ fn install(silent: bool) {
     println!("\n------------- 安装完成，下一步 -------------");
     println!("1. 若 WPS 正在运行，请先完全退出（含托盘/后台进程）再重新打开；");
     println!("2. 首次载入会弹「加载项 MathCraftWps 位于 http://127.0.0.1:8799，是否信任」→ 点【确定】；");
+    println!("   点完信任后若功能区还没出现【MathCraft】，请完全退出 WPS 再重开一次；");
     println!("3. 功能区出现【MathCraft】→ 点【插入/编辑公式】打开任务窗格；");
     println!("4. 在文档里【单击】公式图片即可载入编辑（双击无效，请用单击）；");
     println!("   改完点【确定】/Enter 原地替换，Ctrl+S 保存文档。");

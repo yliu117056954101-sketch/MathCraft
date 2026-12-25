@@ -1,5 +1,14 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.3.1 · Windows 64 位 · 离线安装包
+版本 1.3.2 · Windows 64 位 · 离线安装包
+
+1.3.2 更新要点
+  · 修复同一 WPS 窗口开多个文档标签时「任务窗格跟着当前文档、点确定却写进另一个文档」：
+    读写时实时取当前活动文档（ActiveDocument），不再缓存旧文档；AddPicture 必须带当前选区 Range，
+    失败时直接报错，不再退回「无 Range」插入（避免插到错文档或文档开头）
+  · 正在编辑的公式与当前活动文档不一致时拒绝写入并提示（可切回原文档，或点清空后在新文档插入）；
+    活动文档被关闭/为空时提示「当前没有活动的 WPS 文档」，不再是空对象报错
+  · 安装完成提示与使用说明补充：首次信任后若功能区还没出现 MathCraft 选项卡，
+    完全退出 WPS 再重开一次即可
 
 1.3.1 更新要点
   · mathcraft-cli 支持表格：新增 --cell 行,列（从 1 起，顶层表格）定位到单元格，
@@ -22,7 +31,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.3.1.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.3.2.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -46,7 +55,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.3.1.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.3.2.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -54,7 +63,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
   · 写入发布配置：%APPDATA%\kingsoft\wps\jsaddons\publish.xml（追加 MathCraftWps，不动其它加载项，原文件备份为 publish.xml.bak-mathcraft）
   · 注册当前用户开机自启（HKCU\...\Run 的 MathCraftService）
   · 立刻启动本地服务 http://127.0.0.1:8799（只监听本机，不上传网络）
-  · 另外装好无窗口命令行 mathcraft-cli.exe（agent/脚本用，见第六节）
+  · 另外装好无窗口命令行 mathcraft-cli.exe（agent/脚本用，见第五节）
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 二、首次载入 WPS
@@ -62,9 +71,14 @@ MathCraft 公式编辑器 · WPS 文字加载项
 1. 打开 WPS 文字（打开任意 .docx 即可）。
 2. 第一次载入时 WPS 可能弹出：
    「加载项 MathCraftWps（位于 http://127.0.0.1:8799）曾多次加载，是否信任」
-   → 点「确定 / 信任」。
+   → 点「确定 / 信任」（默认按钮就是「确定」，按 Enter 亦可）。
+   若点完信任后功能区还没出现「MathCraft」选项卡，请完全退出 WPS 再重新打开一次
+   （信任记录已写入 authaddin.json，之后打开文档无需再点）。
 3. 功能区出现「MathCraft」选项卡 → 点「插入/编辑公式」→
    右侧出现「公式编辑器 · MathCraft」任务窗格。
+4. 同一窗口开着多个文档标签时：任务窗格跟随当前活动文档；写回只会作用于当前活动文档。
+   如果正在编辑的公式来自另一个文档，点「确定」会被拒绝并提示——切回原文档再点确定，
+   或点「清空」后在新文档新建插入。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 三、使用方式（单击载入 · LaTeX 源码 + 实时预览）
@@ -91,7 +105,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 四、卸载
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 · 运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd（或
-  「MathCraft-Setup-1.3.1.exe --uninstall」）。
+  「MathCraft-Setup-1.3.2.exe --uninstall」）。
 · 卸载会：停止本地服务、删除开机自启项、从 publish.xml 移除 MathCraftWps、
   删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
 
@@ -137,6 +151,9 @@ MathCraft 公式编辑器 · WPS 文字加载项
   可直接运行 %LOCALAPPDATA%\MathCraft\mathcraft-service.exe 后重试。
 · 「MathCraft」标签比别的标签略高：在功能区空白处右键 → 勾选「显示功能区分组名」即可对齐
   （安装器已自动开启；取消勾选后会出现高度差，这是 WPS 对加载项自定义选项卡的行为）。
+· 同一 WPS 窗口开了多个文档：编辑器跟随当前活动文档；若提示「当前活动文档已切换」，
+  说明正在编辑的公式在另一个标签页，切回该文档再点确定即可（或点清空后在新文档插入）。
+· 首次信任后看不到 MathCraft 选项卡：完全退出 WPS（含后台进程）再打开一次即可。
 · 想让 agent/脚本不弹窗往 docx 写公式：用上面的 mathcraft-cli（不需要打开 WPS）。
 · 升级/重装：退出 WPS 后重新运行新版安装包即可覆盖安装。
 · 兼容性：实测于 WPS 文字个人版 12.1.0.30321（Win10 x64）；使用系统自带

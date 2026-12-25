@@ -19,6 +19,7 @@
     zoom: 1,
     editingId: null,
     editingShape: null,
+    editingDocKey: null,
     previewUrl: null,
     valid: false,
     norm: "",
@@ -642,9 +643,20 @@
     }
     clearTimeout(refreshTimer);
     showError("", false);
+    const wasEditing = state.editingId != null;
+    // 多文档标签保护：正在编辑的公式属于旧文档、当前活动文档却已切到别的文档时，
+    // 不能把新图写进新文档/误删旧图，先提示切回（或清空后在新文档新建）。
+    if (wasEditing && state.editingDocKey && state.bridge.getActiveDocKey) {
+      let curKey = "";
+      try { curKey = state.bridge.getActiveDocKey() || ""; } catch (e) { curKey = ""; }
+      if (curKey && curKey !== state.editingDocKey) {
+        showError("当前活动文档已切换，与正在编辑的公式不在同一文档；请切回原文档再点「确定」，或点「清空」后在新文档插入", false);
+        toast("文档已切换，未写入");
+        return;
+      }
+    }
     // 先给出即时反馈：按钮变成「写入中…」，编辑区暂时不可点
     setBusy(true);
-    const wasEditing = state.editingId != null;
     try {
       let f;
       try {
@@ -664,6 +676,12 @@
         // 插入成功后也记住这个 shape / 条目，后续再点确定走替换，不会重复插入
         if (res.id != null) state.editingId = res.id;
         state.baselineKey = keyOfMeta(f);
+        try {
+          if (state.bridge.getActiveDocKey) {
+            const k = state.bridge.getActiveDocKey();
+            if (k) state.editingDocKey = k;
+          }
+        } catch (e) {}
         state.ignoreKey = null;
         toast(wasEditing ? "已写入公式（更新）" : "已写入公式");
         if (res.warning) setTimeout(() => toast(res.warning), 1800);
@@ -697,6 +715,7 @@
     state.display = false;
     state.editingId = null;
     state.editingShape = null;
+    state.editingDocKey = null;
     if (state.bridge) state.bridge.editingShape = null;
     state.baselineKey = null;
     setSource("");
@@ -709,6 +728,10 @@
     state.editingId = f.id != null ? f.id : null;
     if (f.shape && state.bridge) state.bridge.editingShape = f.shape;
     state.editingShape = f.shape || null;
+    state.editingDocKey = f.docKey || null;
+    if (!state.editingDocKey && state.bridge && state.bridge.getActiveDocKey) {
+      try { state.editingDocKey = state.bridge.getActiveDocKey() || null; } catch (e) {}
+    }
     state.baselineKey = keyOfMeta({ latex: String(f.latex || ""), fontSize: state.fontSize, display: state.display });
     state.ignoreKey = null;
     state.suppressPoll = false;
@@ -723,6 +746,7 @@
   function detachToBlank() {
     state.editingId = null;
     state.editingShape = null;
+    state.editingDocKey = null;
     if (state.bridge) state.bridge.editingShape = null;
     state.baselineKey = null;
     state.ignoreKey = null;
@@ -970,8 +994,10 @@
         state.bridge = new FormulaBridges.WpsBridge();
         $("mockDoc").hidden = true;
         const b = state.bridge;
-        $("subtitle").textContent = "WPS加载项" + (b.doc ? "·已连文档" : "·未连文档");
-        $("subtitle").title = "Application:" + (!!b.app) + " doc:" + (!!b.doc);
+        let dk = "";
+        try { dk = b.getActiveDocKey ? b.getActiveDocKey() : ""; } catch (e) { dk = ""; }
+        $("subtitle").textContent = "WPS加载项" + (dk ? "·已连文档" : "·未连文档");
+        $("subtitle").title = "Application:" + (!!b.app) + " doc:" + dk;
       }
 
       if (state.bridge.getSelectedFormula) {

@@ -76,7 +76,50 @@
         else if (typeof window.wps !== "undefined" && window.wps && typeof window.wps.WpsApplication === "function") app = window.wps.WpsApplication();
       } catch (e) { app = null; }
       this.app = app;
-      try { this.doc = app ? app.ActiveDocument : null; } catch (e) { this.doc = null; }
+      // 注意：不缓存 Document / Selection —— 同一 WPS 窗口切换多个文档标签时
+      // ActiveDocument / Selection 都会变；缓存旧文档会出现「窗格读的是 B 文档、
+      // 点确定却写进 A 文档」或文档对象为空时报 AddPicture 错。
+    }
+
+    /** 实时取当前活动文档（ActiveDocument，取不到再退 ActiveWindow.Document） */
+    _activeDoc() {
+      try {
+        const d = this.app && this.app.ActiveDocument;
+        if (d) return d;
+      } catch (e) {}
+      try {
+        const w = this.app && this.app.ActiveWindow;
+        if (w && w.Document) return w.Document;
+      } catch (e) {}
+      return null;
+    }
+
+    /** 取与当前活动文档对应的选区（app.Selection 优先，退 ActiveWindow.Selection） */
+    _activeSelection(doc) {
+      try {
+        const s = this.app && this.app.Selection;
+        if (s) return s;
+      } catch (e) {}
+      try {
+        const aw = doc && doc.ActiveWindow;
+        if (aw && aw.Selection) return aw.Selection;
+      } catch (e) {}
+      return null;
+    }
+
+    /** 文档标识（FullName 优先，其次 Name）：用于识别当前活动文档是否已切换 */
+    _docKey(doc) {
+      try {
+        return String((doc && (doc.FullName || doc.Name)) || "");
+      } catch (e) {
+        return "";
+      }
+    }
+
+    /** 当前活动文档标识（空串表示没有活动文档）；供编辑器判断是否切换了文档标签 */
+    getActiveDocKey() {
+      const d = this._activeDoc();
+      return d ? this._docKey(d) : "";
     }
 
     _readAlt(shape) {
@@ -106,8 +149,9 @@
      *  返回 { ...meta, id, shape, selCount }，selCount=选区内带 formula:v1 的图片数量（0 个/多个时调用方决定是否载入） */
     async getSelectedFormula() {
       try {
-        if (!this.doc) return null;
-        const sel = this.app.Selection;
+        const doc = this._activeDoc();
+        if (!doc) return null;
+        const sel = this._activeSelection(doc);
         if (!sel) return null;
         const shapes = sel.InlineShapes;
         if (!shapes) return null;
@@ -125,7 +169,7 @@
           }
         }
         if (!found) return null;
-        return { ...found, id: "wps-selection", selCount: formulaCount };
+        return { ...found, id: "wps-selection", selCount: formulaCount, docKey: this._docKey(doc) };
       } catch (e) {
         // 选区切换瞬间偶尔会抛错，忽略即可
         return null;
@@ -156,23 +200,29 @@
     }
 
     async _addPicture(f) {
-      const shapes = this.doc.InlineShapes;
-      // 目标位置：当前文档选区（WPS 12.1 桌面实测：AddPicture 省略 Range 会插到文档开头）
+      // 每次写入都实时取当前活动文档与选区（多标签切换后绝不能再用构造时缓存的旧文档）
+      const doc = this._activeDoc();
+      if (!doc) throw new Error("当前没有活动的 WPS 文档（可能已关闭或切换了文档标签）");
+      let shapes = null;
+      try {
+        shapes = doc.InlineShapes;
+      } catch (e) {
+        shapes = null;
+      }
+      if (!shapes || typeof shapes.AddPicture !== "function") {
+        throw new Error("当前文档取不到 InlineShapes.AddPicture（可能已关闭或切换了文档标签）");
+      }
+      // 目标位置：当前文档选区。WPS 12.1 实测 AddPicture 省略 Range 会插到文档开头，
+      // 且旧选区可能属于另一个文档；带 Range 失败时直接报错，不退回「无 Range」插入，
+      // 避免把公式插进错误的文档/错误的位置。
       let range = null;
       try {
-        const sel = this.app.Selection;
+        const sel = this._activeSelection(doc);
         if (sel && sel.Range) range = sel.Range;
       } catch (e) { range = null; }
-      const tryAdd = async (fileName, link, save) => {
-        if (range) {
-          try {
-            return await shapes.AddPicture({ FileName: fileName, LinkToFile: link, SaveWithDocument: save, Range: range });
-          } catch (e) {
-            console.warn("AddPicture with Range failed, retry without:", e);
-          }
-        }
-        return await shapes.AddPicture({ FileName: fileName, LinkToFile: link, SaveWithDocument: save });
-      };
+      if (!range) throw new Error("取不到当前文档选区（请先在文档正文中定位光标再点「确定」）");
+      const tryAdd = async (fileName, link, save) =>
+        await shapes.AddPicture({ FileName: fileName, LinkToFile: link, SaveWithDocument: save, Range: range });
 
       let sh = null;
       let lastErr = null;
@@ -266,7 +316,8 @@
 
     async insertFormula(f) {
       try {
-        if (!this.doc) return { ok: false, message: "未连接 WPS 文档（window.Application 不可用）" };
+        if (!this.app) return { ok: false, message: "未连接 WPS（window.Application 不可用）" };
+        if (!this._activeDoc()) return { ok: false, message: "当前没有活动的 WPS 文档，请先激活要写入的文档再点「确定」" };
         const su = this._screenOff();
         try {
           const sh = await this._addPicture(f);
@@ -285,6 +336,7 @@
     }
 
     async replaceFormula(id, f) {
+      if (!this._activeDoc()) return { ok: false, message: "当前没有活动的 WPS 文档，请先激活要写入的文档再点「确定」" };
       const su = this._screenOff();
       try {
         let old = this.editingShape;
