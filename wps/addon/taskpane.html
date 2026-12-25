@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>公式编辑器 · MathCraft 1.5.7（WPS 加载项）</title>
+  <title>公式编辑器 · MathCraft 1.5.8（WPS 加载项）</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="editor/editor.css" />
 </head>
@@ -11,7 +11,7 @@
   <div id="app">
     <div class="topbar">
       <span class="brand" aria-hidden="true">ƒx</span>
-      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.5.7（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.5.7</span></span>
+      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.5.8（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.5.8</span></span>
       <span class="subtitle" id="subtitle">初始化中…</span>
       <button id="btnUpdate" class="up-btn" type="button" title="检查更新与自动更新设置">更新<span id="upDot" class="up-dot" hidden></span></button>
     </div>
@@ -107,6 +107,10 @@
         <div class="up-ver">当前 <b id="upCur">—</b> · 最新 <b id="upLatest">—</b></div>
         <div class="up-state" id="upState">—</div>
         <div class="up-msg" id="upMsg"></div>
+        <div class="up-prog" id="upProg" hidden>
+          <div class="up-prog-bar"><div class="up-prog-fill" id="upProgFill"></div></div>
+          <div class="up-prog-text" id="upProgText"></div>
+        </div>
       </div>
       <div class="up-addon" id="upAddon" hidden></div>
       <label class="up-chk"><input type="checkbox" id="upAutoCheck" /> 自动检查更新（启动后与每 24 小时）</label>

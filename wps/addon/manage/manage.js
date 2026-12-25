@@ -4,7 +4,7 @@
 
   const $ = (id) => document.getElementById(id);
   const REPO = "https://github.com/yliu117056954101-sketch/MathCraft";
-  const state = { busy: false, data: null, diag: null, pollTimer: 0 };
+  const state = { busy: false, data: null, diag: null, pollTimer: 0, lastCurrent: null };
 
   function toast(msg) {
     const el = $("toast");
@@ -71,9 +71,61 @@
 
   // ---------- 更新状态 ----------
 
+  function fmtSize(n) {
+    const v = Number(n) || 0;
+    if (v >= 1048576) return (v / 1048576).toFixed(v >= 10485760 ? 1 : 2) + " MB";
+    if (v >= 1024) return Math.round(v / 1024) + " KB";
+    return Math.max(0, Math.round(v)) + " B";
+  }
+
+  function renderProgress(d) {
+    const box = $("upProg");
+    if (!box) return;
+    const fill = $("upProgFill"), txt = $("upProgText");
+    let show = false, pct = -1, text = "";
+    if (d.status === "downloading") {
+      show = true;
+      const done = Number(d.downloadBytes) || 0;
+      const total = Number(d.downloadTotal) || 0;
+      let p = Number(d.downloadPercent);
+      if (total > 0) {
+        if (!(p >= 0)) p = Math.floor((done * 100) / total);
+        pct = Math.max(0, Math.min(100, p));
+        text = "下载进度 " + pct + "% · " + fmtSize(done) + " / " + fmtSize(total);
+      } else if (done > 0) {
+        text = "已下载 " + fmtSize(done) + "（总大小未知）";
+      } else {
+        text = "正在连接下载服务器…";
+      }
+    } else if (d.status === "installing") {
+      show = true;
+      const raw = d.installPercent;
+      const p = Number(raw);
+      const known = raw !== null && raw !== undefined && isFinite(p) && p >= 0;
+      if (known) pct = Math.max(0, Math.min(100, p));
+      const phase = String(d.installPhase || "").trim();
+      text = known ? ("安装进度 " + pct + "% · " + (phase || "正在安装更新…")) : ("正在安装：" + (phase || "正在启动安装程序…"));
+      if (d.installStep && d.installTotalSteps) text += "（步骤 " + d.installStep + "/" + d.installTotalSteps + "）";
+    }
+    box.hidden = !show;
+    if (!show) {
+      box.classList.remove("indet");
+      fill.style.width = "0%";
+      txt.textContent = "";
+      return;
+    }
+    box.classList.toggle("indet", pct < 0);
+    fill.style.width = pct >= 0 ? pct + "%" : "";
+    txt.textContent = text;
+  }
+
   function renderUpdate(d) {
     state.data = d;
     $("offlineBar").hidden = true;
+    if (state.lastCurrent && d.current && d.current !== state.lastCurrent && d.status !== "installing") {
+      toast("已更新到 v" + d.current);
+    }
+    if (d.current) state.lastCurrent = d.current;
     if (d.current) {
       $("heroVer").textContent = "版本 " + d.current;
       $("metaVer").textContent = d.current;
@@ -95,6 +147,7 @@
     let msg = d.message || "";
     if (!msg) msg = d.hasUpdate ? "发现新版本 v" + d.latest : "已是最新版本";
     $("upMsg").textContent = msg;
+    renderProgress(d);
 
     if (d.hasUpdate && !d.skipped) {
       $("upHeadState").textContent = "发现新版本 v" + d.latest;
@@ -136,15 +189,26 @@
     else tip.textContent = "提示：安装更新需先保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后会自动完成。";
 
     clearTimeout(state.pollTimer);
-    if (working || d.pendingInstall) state.pollTimer = setTimeout(() => refreshStatus(true), working ? 1500 : 6000);
+    if (working || d.pendingInstall) {
+      const delay = (d.status === "installing" || d.status === "downloading") ? 700 : 1200;
+      state.pollTimer = setTimeout(() => refreshStatus(true), delay);
+    }
   }
 
   async function refreshStatus(quiet) {
     try {
       const d = await api("/update/status");
+      $("offlineBar").hidden = true;
       renderUpdate(d);
       return d;
     } catch (e) {
+      const st = state.data && state.data.status;
+      if (st === "downloading" || st === "installing" || state.busy) {
+        // 下载/安装期间服务可能重启或被安装器短暂接管：静默快速重试，不显示断线也不清空进度
+        clearTimeout(state.pollTimer);
+        state.pollTimer = setTimeout(() => refreshStatus(true), 700);
+        return null;
+      }
       $("offlineBar").hidden = false;
       if (!quiet) toast("连不上本地服务：" + (e && e.message ? e.message : e));
       return null;
@@ -155,6 +219,7 @@
     if (state.busy) return;
     state.busy = true;
     if (btn) btn.disabled = true;
+    const poll = setInterval(() => { refreshStatus(true); }, 800);
     try {
       const d = await api(path, "POST", body || {});
       renderUpdate(d);
@@ -162,6 +227,7 @@
     } catch (e) {
       toast("操作失败：" + (e && e.message ? e.message : e));
     } finally {
+      clearInterval(poll);
       state.busy = false;
       await refreshStatus(true);
     }

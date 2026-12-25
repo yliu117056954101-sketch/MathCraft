@@ -11,6 +11,7 @@
 //! TLS 使用 rustls（优先系统证书库，平台校验器），自动跟随重定向。
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
@@ -277,6 +278,17 @@ pub fn get_text(url: &str, timeout: Duration, log: &dyn Fn(&str)) -> Result<Stri
 
 /// GET 二进制并写到 out（更新包安装器），大小上限 256MB。
 pub fn download(url: &str, out: &Path, timeout: Duration, log: &dyn Fn(&str)) -> Result<(), String> {
+    download_progress(url, out, timeout, log, &|_, _| {})
+}
+
+/// 同 download，但边读边回调 `progress(已下载字节, 总字节 Option)`（总字节取响应 Content-Length；未知为 None）。
+pub fn download_progress(
+    url: &str,
+    out: &Path,
+    timeout: Duration,
+    log: &dyn Fn(&str),
+    progress: &(dyn Fn(u64, Option<u64>) + Sync),
+) -> Result<(), String> {
     let data = with_fallback("下载更新包失败", timeout, log, |agent| {
         let mut resp = agent
             .get(url)
@@ -286,11 +298,21 @@ pub fn download(url: &str, out: &Path, timeout: Duration, log: &dyn Fn(&str)) ->
         if !(200..300).contains(&status) {
             return Err(AttemptErr::Final(map_status_error(status)));
         }
-        resp.body_mut()
-            .with_config()
-            .limit(MAX_DOWNLOAD_BYTES)
-            .read_to_vec()
-            .map_err(|e| AttemptErr::Transport(fmt_ureq_err(&e)))
+        let total = resp.body().content_length();
+        let mut reader = resp.body_mut().with_config().limit(MAX_DOWNLOAD_BYTES).reader();
+        let mut data: Vec<u8> = Vec::with_capacity(total.unwrap_or(0).min(MAX_DOWNLOAD_BYTES) as usize);
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    data.extend_from_slice(&buf[..n]);
+                    progress(data.len() as u64, total);
+                }
+                Err(e) => return Err(AttemptErr::Transport(format!("读取下载数据失败：{}", e))),
+            }
+        }
+        Ok(data)
     })?;
     fs::write(out, &data).map_err(|e| format!("写入更新包失败（{}）：{}", out.display(), e))
 }
@@ -369,7 +391,7 @@ mod tests {
 
     #[test]
     fn http_roundtrip_and_errors() {
-        let port = start_server(12, |p| match p {
+        let port = start_server(16, |p| match p {
             "/ok" => (200, "application/json", b"{\"ok\":true}".to_vec()),
             "/redir" => (302, "text/plain", Vec::new()),
             "/forbid" => (403, "text/plain", b"rate limited".to_vec()),
@@ -404,6 +426,25 @@ mod tests {
         assert_eq!(got[0], 0);
         assert_eq!(got[255], 255);
         assert_eq!(got[256], 0);
+
+        // 流式下载进度回调：应收到 Content-Length 总字节与递增的已下字节
+        let prog: std::sync::Mutex<Vec<(u64, Option<u64>)>> = std::sync::Mutex::new(Vec::new());
+        let out2 = std::env::temp_dir().join("mc_net_progress_test.bin");
+        download_progress(
+            &format!("{}/file", base),
+            &out2,
+            Duration::from_secs(5),
+            &nolog,
+            &|done, total| prog.lock().unwrap().push((done, total)),
+        )
+        .unwrap();
+        let calls = prog.into_inner().unwrap();
+        let _ = std::fs::remove_file(&out2);
+        assert!(!calls.is_empty(), "download_progress should report progress");
+        let last = *calls.last().unwrap();
+        assert_eq!(last.0, 5000);
+        assert_eq!(last.1, Some(5000));
+        assert!(calls.len() == 1 || calls.windows(2).all(|w| w[1].0 >= w[0].0));
 
         // 不可达端口：错误信息里要能看到直连等各策略的具体原因
         let dead_port = {

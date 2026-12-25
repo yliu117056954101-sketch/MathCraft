@@ -179,6 +179,13 @@ html, body {
 .up-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 12px; color: var(--ink-2); }
 .up-state { color: var(--accent); font-weight: 600; }
 .up-msg { margin-top: 4px; font-size: 11.5px; color: #5b6474; min-height: 16px; word-break: break-word; }
+.up-prog { margin-top: 6px; }
+.up-prog[hidden] { display: none; }
+.up-prog-bar { height: 6px; border-radius: 999px; background: var(--line-soft, #eef0f3); overflow: hidden; }
+.up-prog-fill { height: 100%; width: 0%; border-radius: 999px; background: var(--accent); transition: width .25s ease; }
+.up-prog.indet .up-prog-fill { width: 35%; animation: upIndet 1.15s ease-in-out infinite; }
+@keyframes upIndet { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+.up-prog-text { margin-top: 3px; font-size: 11px; color: var(--muted); line-height: 1.45; word-break: break-word; }
 .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
 .subhead { margin: 14px 0 2px; font-size: 12px; font-weight: 600; color: var(--accent); }
 .tip { margin: 8px 2px 0; font-size: 11px; color: var(--muted); line-height: 1.55; }

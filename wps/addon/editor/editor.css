@@ -512,6 +512,13 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 .up-ver { font-size: 12px; margin-bottom: 3px; }
 .up-state { font-size: 11px; color: var(--accent-ink); margin-bottom: 2px; }
 .up-msg { font-size: 11px; color: #4a5568; word-break: break-word; min-height: 14px; }
+.up-prog { margin-top: 6px; }
+.up-prog[hidden] { display: none; }
+.up-prog-bar { height: 6px; border-radius: 999px; background: #e9eef6; overflow: hidden; }
+.up-prog-fill { height: 100%; width: 0%; border-radius: 999px; background: var(--accent); transition: width .25s ease; }
+.up-prog.indet .up-prog-fill { width: 35%; animation: upIndet 1.15s ease-in-out infinite; }
+@keyframes upIndet { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+.up-prog-text { margin-top: 3px; font-size: 10.5px; color: var(--muted); line-height: 1.45; word-break: break-word; }
 .up-chk {
   display: flex;
   align-items: flex-start;

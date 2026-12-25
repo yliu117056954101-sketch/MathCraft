@@ -15,9 +15,9 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 
 // 模拟服务状态
 const st = {
-  ok: true, current: '1.5.7', latest: '1.5.8', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.5.8（当前 v1.5.7）', wpsRunning: true, pendingInstall: false,
-  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.8',
+  ok: true, current: '1.5.8', latest: '1.5.9', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.5.9（当前 v1.5.8）', wpsRunning: true, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.9',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
@@ -25,7 +25,7 @@ const st = {
   addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
 };
 const diag = {
-  ok: true, name: 'MathCraft', version: '1.5.7', port: 8799,
+  ok: true, name: 'MathCraft', version: '1.5.8', port: 8799,
   addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
   wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
   wpsProcesses: [{ pid: 100, startedAt: 1789999000, hasWindow: true, residual: false },
@@ -68,7 +68,18 @@ await page.route('**/update/**', async (route) => {
   }
   if (path === '/update/download') {
     if (!st.config.autoDownload) st.config.autoDownload = true;
-    st.downloaded = true; st.status = 'downloaded';
+    st.status = 'downloading';
+    st.downloadTotal = 5637120;
+    st.downloadBytes = 1014681;
+    st.downloadPercent = 18;
+    st.message = '正在下载 v' + st.latest + ' 更新包…';
+    // 模拟边下边报进度（约 1.2s），让页面轮询 /update/status 读到中间百分比
+    for (let n = 1; n <= 4; n++) {
+      await new Promise((r) => setTimeout(r, 300));
+      st.downloadPercent = 18 + n * 20;
+      st.downloadBytes = Math.round((st.downloadTotal * st.downloadPercent) / 100);
+    }
+    st.downloaded = true; st.status = 'downloaded'; st.downloadPercent = 100; st.downloadBytes = st.downloadTotal;
     st.message = 'v' + st.latest + ' 更新包已下载并通过 SHA-256 校验，准备更新';
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
   }
@@ -90,7 +101,7 @@ const fail = (m) => { throw new Error(m); };
 await page.goto(PAGE_URL);
 await page.waitForFunction('window.__formulaReady === true', null, { timeout: 30000 });
 await page.waitForTimeout(500);
-await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.5.8"', null, { timeout: 5000 });
+await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.5.9"', null, { timeout: 5000 });
 
 // 1) 顶栏按钮与小红点
 const dotVisible = await page.evaluate('!document.getElementById("upDot").hidden');
@@ -120,7 +131,7 @@ const init = await page.evaluate(() => ({
   tip: document.getElementById('upTip').textContent,
 }));
 console.log('2) 初始面板:', JSON.stringify(init));
-if (init.cur !== 'v1.5.7' || init.latest !== 'v1.5.8') fail('版本显示错误');
+if (init.cur !== 'v1.5.8' || init.latest !== 'v1.5.9') fail('版本显示错误');
 if (!init.ac || init.ad || init.ai) fail('默认开关应为 自动检查开 / 自动下载关 / 自动安装关');
 if (!init.bl) fail('行内基线对齐开关默认应勾选');
 if (init.disDownload || !init.disInstall || init.skipHidden || !init.unskipHidden) fail('按钮初始状态不对');
@@ -162,18 +173,33 @@ await page.waitForTimeout(400);
 if (!calls.some((c) => c.path === '/update/config' && c.body.autoDownload === true)) fail('未发送 autoDownload=true');
 console.log('3) 打开自动下载 → 已 POST /update/config', JSON.stringify(calls.filter((c) => c.path === '/update/config').pop()));
 
-// 4) 下载更新
+// 4) 下载更新（含下载进度条）
 await page.click('#upDownload');
-await page.waitForTimeout(500);
+await page.waitForTimeout(900);
+const prog4 = await page.evaluate(() => ({
+  hidden: document.getElementById('upProg').hidden,
+  txt: document.getElementById('upProgText').textContent,
+  w: document.getElementById('upProgFill').style.width,
+  indet: document.getElementById('upProg').classList.contains('indet'),
+}));
+console.log('4a) 下载中进度:', JSON.stringify(prog4));
+if (prog4.hidden || !prog4.txt.includes('下载进度') || !prog4.txt.includes('%') || !prog4.txt.includes('MB') || prog4.indet || !prog4.w.endsWith('%')) {
+  fail('下载进度显示不对: ' + JSON.stringify(prog4));
+}
+await page.screenshot({ path: `${OUT}/up3_downloading.png` });
+await page.waitForFunction('document.getElementById("upState").textContent.includes("已下载")', null, { timeout: 6000 });
+await page.waitForTimeout(250);
 let s4 = await page.evaluate(() => ({
   state: document.getElementById('upState').textContent,
   msg: document.getElementById('upMsg').textContent,
   disDownload: document.getElementById('upDownload').disabled,
   disInstall: document.getElementById('upInstall').disabled,
   dot: !document.getElementById('upDot').hidden,
+  progHidden: document.getElementById('upProg').hidden,
 }));
 console.log('4) 下载后:', JSON.stringify(s4));
 if (!s4.state.includes('已下载') || !s4.msg.includes('SHA-256') || !s4.disDownload || s4.disInstall) fail('下载后状态不对');
+if (!s4.progHidden) fail('下载完成后应隐藏进度条');
 await page.screenshot({ path: `${OUT}/up3_downloaded.png` });
 
 // 5) 立即更新（WPS 运行中 → 计划更新）
@@ -244,6 +270,26 @@ const installCallsAfter = calls.filter((c) => c.path === '/update/install').leng
 if (installCallsAfter !== installCallsBefore + 1) fail('再次点击未重新 POST /update/install: ' + installCallsAfter);
 if (!s8.state.includes('正在安装') || !s8.msg.includes('正在安装') || !s8.disInstall) fail('WPS 退出后重试立即更新应进入正在安装: ' + JSON.stringify(s8));
 console.log('8) 待安装状态可重试：再次点击「立即更新」→ 重新 POST /update/install → 进入正在安装');
+
+// 9) 安装进度显示：installPercent/installPhase 更新后轮询刷新进度条
+st.installPercent = 52;
+st.installPhase = '正在释放程序文件（13/24）…';
+st.installStep = 2;
+st.installTotalSteps = 5;
+await page.waitForTimeout(1100);
+const prog9 = await page.evaluate(() => ({
+  hidden: document.getElementById('upProg').hidden,
+  txt: document.getElementById('upProgText').textContent,
+  w: document.getElementById('upProgFill').style.width,
+  indet: document.getElementById('upProg').classList.contains('indet'),
+  msg: document.getElementById('upMsg').textContent,
+}));
+console.log('9) 安装进度:', JSON.stringify(prog9));
+if (prog9.hidden || !prog9.txt.includes('安装进度 52%') || !prog9.txt.includes('正在释放程序文件') || !prog9.txt.includes('步骤 2/5') || prog9.indet || prog9.w !== '52%') {
+  fail('安装进度显示不对: ' + JSON.stringify(prog9));
+}
+await page.screenshot({ path: `${OUT}/up5_installing_progress.png` });
+console.log('9) 安装进度条：52% + 阶段文案 + 步骤 2/5');
 console.log('pageerrors:', JSON.stringify(errors));
 if (errors.length) fail('页面错误: ' + errors.join(' | '));
 console.log('UPDATE UI TEST PASSED');

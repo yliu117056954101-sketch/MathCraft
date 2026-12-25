@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +23,9 @@ use std::os::windows::process::CommandExt;
 static BASE: OnceLock<PathBuf> = OnceLock::new();
 static ACTING: AtomicBool = AtomicBool::new(false);
 static RT: OnceLock<Mutex<Runtime>> = OnceLock::new();
+/// 下载进度（字节；由 net::download_progress 回调更新，/update/status 暴露）
+static DL_DONE: AtomicU64 = AtomicU64::new(0);
+static DL_TOTAL: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 struct Runtime {
@@ -215,15 +218,32 @@ fn fetch_text(url: &str, timeout_s: u32) -> Result<String, String> {
     )
 }
 
-/// 下载更新包到 out（随后由调用方校验 SHA-256）。
+/// 下载更新包到 out（随后由调用方校验 SHA-256），边下边更新下载进度供面板轮询显示。
 fn fetch_to(url: &str, out: &Path, timeout_s: u32) -> Result<(), String> {
     let base = base();
-    crate::net::download(
+    DL_DONE.store(0, Ordering::Relaxed);
+    DL_TOTAL.store(0, Ordering::Relaxed);
+    crate::net::download_progress(
         url,
         out,
         Duration::from_secs(timeout_s.max(5) as u64),
         &|m| log(&base, m),
-    )
+        &|done, total| {
+            DL_DONE.store(done, Ordering::Relaxed);
+            if let Some(t) = total {
+                if t > 0 {
+                    DL_TOTAL.store(t, Ordering::Relaxed);
+                }
+            }
+        },
+    )?;
+    // 写完 .part 后把进度定格在完成（总大小未知时以实际字节数兜底）
+    let done = DL_DONE.load(Ordering::Relaxed);
+    let total = DL_TOTAL.load(Ordering::Relaxed);
+    if total == 0 && done > 0 {
+        DL_TOTAL.store(done, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 struct ReleaseInfo {
@@ -628,6 +648,8 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .current_dir(base);
+    // 供安装器在接管 8799 端口期间回报安装进度（旧版本号用于面板显示「当前版本」）
+    cmd.env("MATHCRAFT_UPDATE_FROM", CURRENT);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let child = cmd.spawn().map_err(|e| format!("启动安装程序失败：{}", e))?;
@@ -716,6 +738,15 @@ fn status_json() -> String {
     } else {
         String::new()
     };
+    let dl_done = DL_DONE.load(Ordering::Relaxed);
+    let dl_total = DL_TOTAL.load(Ordering::Relaxed);
+    let dl_percent: i64 = if dl_total > 0 {
+        ((dl_done.min(dl_total) * 100 / dl_total) as i64).min(100)
+    } else {
+        -1
+    };
+    let install_percent: i64 = if status == "installing" { 0 } else { -1 };
+    let install_phase = if status == "installing" { "正在准备安装程序…" } else { "" };
     let mut out = json!({
         "ok": true,
         "current": CURRENT,
@@ -725,6 +756,11 @@ fn status_json() -> String {
         "downloaded": downloaded,
         "status": status,
         "message": r.message,
+        "downloadBytes": dl_done,
+        "downloadTotal": dl_total,
+        "downloadPercent": dl_percent,
+        "installPercent": install_percent,
+        "installPhase": install_phase,
         "wpsRunning": wps_running(),
         "pendingInstall": pending_install,
         "lastCheckedAt": cfg.last_checked_at,

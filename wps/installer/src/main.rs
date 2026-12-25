@@ -1,7 +1,7 @@
 //! MathCraft 离线安装/卸载器（单文件 exe，内嵌加载项与本地服务）
 //! 安装：把文件解到 %LOCALAPPDATA%\MathCraft，写 publish.xml、注册 HKCU 开机自启并启动本地服务；
 //! 并自动迁移旧版 FormulaPad（清理旧入口、旧自启项与旧目录）。
-//! 卸载：MathCraft-Setup-1.5.7.exe --uninstall（或 Windows 设置→应用→已安装的应用）
+//! 卸载：MathCraft-Setup-1.5.8.exe --uninstall（或 Windows 设置→应用→已安装的应用）
 #![windows_subsystem = "console"]
 
 mod payload_files;
@@ -9,8 +9,10 @@ use payload_files::PAYLOAD;
 
 use std::env;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -19,10 +21,10 @@ use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const APP_NAME: &str = "MathCraft";
-const VERSION: &str = "1.5.7";
+const VERSION: &str = "1.5.8";
 const SERVICE_EXE: &str = "mathcraft-service.exe";
 const TRAY_EXE: &str = "mathcraft-tray.exe";
-const SETUP_EXE: &str = "MathCraft-Setup-1.5.7.exe";
+const SETUP_EXE: &str = "MathCraft-Setup-1.5.8.exe";
 const UNINSTALL_CMD: &str = "卸载MathCraft.cmd";
 const README_NAME: &str = "使用说明.txt";
 const PORT: u16 = 8799;
@@ -151,17 +153,233 @@ fn wait_health(ms: u64) -> bool {
     false
 }
 
+/// 直接 Win32 枚举/结束进程（替代 taskkill/tasklist：本机实测这两个外部命令每次耗时约 10 秒，
+/// 会让升级安装停顿几十秒、面板看起来像卡住）。只结束指定 exe 名或指定 PID。
+#[cfg(windows)]
+mod procwin {
+    type Handle = isize;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+        fn Process32FirstW(snap: Handle, pe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snap: Handle, pe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h: Handle) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn TerminateProcess(h: Handle, code: u32) -> i32;
+        fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
+    }
+
+    fn list_pids() -> Vec<(u32, String)> {
+        let mut out = Vec::new();
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == -1 || snap == 0 {
+                return out;
+            }
+            let mut pe: ProcessEntry32W = std::mem::zeroed();
+            pe.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+            if Process32FirstW(snap, &mut pe) != 0 {
+                loop {
+                    let len = pe.sz_exe_file.iter().position(|&c| c == 0).unwrap_or(pe.sz_exe_file.len());
+                    let name = String::from_utf16_lossy(&pe.sz_exe_file[..len]);
+                    out.push((pe.th32_process_id, name));
+                    if Process32NextW(snap, &mut pe) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
+
+    pub fn count_by_name(exe: &str) -> usize {
+        list_pids().iter().filter(|(_, n)| n.eq_ignore_ascii_case(exe)).count()
+    }
+
+    pub fn kill_pid(pid: u32) -> bool {
+        let me = std::process::id();
+        if pid == 0 || pid == me {
+            return false;
+        }
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
+            if h == 0 {
+                return false;
+            }
+            let ok = TerminateProcess(h, 1);
+            if ok != 0 {
+                let _ = WaitForSingleObject(h, 2000);
+            }
+            CloseHandle(h);
+            ok != 0
+        }
+    }
+
+    pub fn kill_by_name(exe: &str) -> usize {
+        let me = std::process::id();
+        let mut n = 0usize;
+        for (pid, name) in list_pids() {
+            if pid != me && name.eq_ignore_ascii_case(exe) && kill_pid(pid) {
+                n += 1;
+            }
+        }
+        n
+    }
+}
+
+#[cfg(not(windows))]
+mod procwin {
+    pub fn count_by_name(_exe: &str) -> usize {
+        0
+    }
+    pub fn kill_pid(_pid: u32) -> bool {
+        false
+    }
+    pub fn kill_by_name(_exe: &str) -> usize {
+        0
+    }
+}
+
 fn kill_pid(pid: &str) {
     if !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()) {
-        let _ = hidden("taskkill", &["/PID", pid, "/F"]);
+        if let Ok(p) = pid.parse::<u32>() {
+            procwin::kill_pid(p);
+        }
     }
 }
 
 /// 停掉正在占用 8799 的 MathCraft / 旧版 FormulaPad 服务（按 exe 名 + 端口属主两种方式）
+// ---------------- 安装进度回报（更新时旧服务已被停掉，由安装器临时接管 127.0.0.1:8799） ----------------
+// 更新面板在「正在安装」期间轮询 /update/status；安装器停掉旧服务后绑定同一端口，把当前阶段/百分比
+// 通过 /update/status 返回，直到即将启动新服务前释放端口。这样安装过程可见、不像是卡住了。
+static PROG_STOP: AtomicBool = AtomicBool::new(false);
+static PROG_PERCENT: AtomicU32 = AtomicU32::new(0);
+static PROG_STEP: AtomicU32 = AtomicU32::new(1);
+static PROG_PHASE: Mutex<String> = Mutex::new(String::new());
+const PROG_TOTAL_STEPS: u32 = 5;
+
+fn set_progress(step: u32, percent: u32, phase: &str) {
+    PROG_STEP.store(step.max(1).min(PROG_TOTAL_STEPS), Ordering::Relaxed);
+    PROG_PERCENT.store(percent.min(100), Ordering::Relaxed);
+    if let Ok(mut p) = PROG_PHASE.lock() {
+        *p = phase.to_string();
+    }
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn progress_status_json(old_version: &str) -> String {
+    let phase = PROG_PHASE.lock().map(|p| p.clone()).unwrap_or_default();
+    let pct = PROG_PERCENT.load(Ordering::Relaxed);
+    let step = PROG_STEP.load(Ordering::Relaxed).max(1).min(PROG_TOTAL_STEPS);
+    let cur = old_version.trim().trim_start_matches(['v', 'V']);
+    let release_url = format!("https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v{}", VERSION);
+    format!(
+        "{{\"ok\":true,\"current\":{},\"latest\":{},\"hasUpdate\":true,\"skipped\":false,\"downloaded\":true,\"status\":\"installing\",\"message\":{},\"wpsRunning\":false,\"pendingInstall\":false,\"lastCheckedAt\":0,\"releaseUrl\":{},\"installerPath\":\"\",\"downloadBytes\":0,\"downloadTotal\":0,\"downloadPercent\":-1,\"installPercent\":{},\"installStep\":{},\"installTotalSteps\":{},\"installPhase\":{},\"config\":{{\"autoCheck\":true,\"autoDownload\":false,\"autoInstall\":false,\"baselineAlign\":true,\"skipVersion\":\"\"}},\"addonLoadedHint\":\"\"}}",
+        json_str(cur),
+        json_str(VERSION),
+        json_str(&phase),
+        json_str(&release_url),
+        pct,
+        step,
+        PROG_TOTAL_STEPS,
+        json_str(&phase)
+    )
+}
+
+fn start_progress_server(old_version: String) -> Option<thread::JoinHandle<()>> {
+    let listener = TcpListener::bind(("127.0.0.1", PORT)).ok()?;
+    if listener.set_nonblocking(true).is_err() {
+        return None;
+    }
+    PROG_STOP.store(false, Ordering::SeqCst);
+    let handle = thread::spawn(move || loop {
+        if PROG_STOP.load(Ordering::SeqCst) {
+            break;
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let (status_line, body) = if path.starts_with("/update/status") {
+                    ("HTTP/1.1 200 OK", progress_status_json(&old_version))
+                } else {
+                    ("HTTP/1.1 404 Not Found", "{\"ok\":false}".to_string())
+                };
+                let head = format!(
+                    "{}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                    status_line,
+                    body.as_bytes().len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+                let _ = stream.flush();
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(15)),
+            Err(_) => break,
+        }
+    });
+    Some(handle)
+}
+
+fn stop_progress_server(handle: Option<thread::JoinHandle<()>>) {
+    PROG_STOP.store(true, Ordering::SeqCst);
+    if let Some(h) = handle {
+        let _ = h.join();
+    }
+    // 等监听端口真正释放，避免紧接着启动的新服务绑定 8799 失败
+    thread::sleep(Duration::from_millis(150));
+}
+
 fn stop_service() {
-    let _ = hidden("taskkill", &["/IM", TRAY_EXE, "/F"]);
-    let _ = hidden("taskkill", &["/IM", SERVICE_EXE, "/F"]);
-    let _ = hidden("taskkill", &["/IM", LEGACY_SERVICE_EXE, "/F"]);
+    // 用 Win32 枚举 + TerminateProcess，不再调 taskkill（每次 ~10 秒，升级会卡几十秒）
+    procwin::kill_by_name(TRAY_EXE);
+    procwin::kill_by_name(SERVICE_EXE);
+    procwin::kill_by_name(LEGACY_SERVICE_EXE);
     if let Some(out) = hidden("netstat", &["-ano", "-p", "tcp"]) {
         let text = String::from_utf8_lossy(&out.stdout);
         let port_tag = format!(":{}", PORT);
@@ -173,7 +391,7 @@ fn stop_service() {
             }
         }
     }
-    thread::sleep(Duration::from_millis(400));
+    thread::sleep(Duration::from_millis(250));
 }
 
 fn write_readme(dir: &Path) -> std::io::Result<()> {
@@ -571,19 +789,8 @@ fn pause_if_needed(silent: bool) {
 }
 
 fn wps_process_count() -> usize {
-    let mut cmd = std::process::Command::new("tasklist");
-    cmd.args(["/FI", "IMAGENAME eq wps.exe", "/NH"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
-    match cmd.output() {
-        Ok(o) => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .filter(|l| l.to_ascii_lowercase().contains("wps.exe"))
-            .count(),
-        Err(_) => 0,
-    }
+    // Win32 快照计数（tasklist 在本机每次 ~10 秒）
+    procwin::count_by_name("wps.exe")
 }
 
 fn install(silent: bool) {
@@ -607,6 +814,10 @@ fn install(silent: bool) {
     // 停掉旧服务，避免文件占用/端口冲突；并清理旧版 FormulaPad 的自启项与目录
     stop_service();
     thread::sleep(Duration::from_millis(300));
+    // 旧服务已退出：临时接管 127.0.0.1:8799 回报安装进度（直到启动新服务前释放）
+    let old_version = env::var("MATHCRAFT_UPDATE_FROM").unwrap_or_default();
+    set_progress(1, 4, "正在准备安装…");
+    let prog_handle = start_progress_server(old_version);
     if cleanup_legacy_formulapad() {
         println!("已清理旧版 FormulaPad 残留（旧开机自启项与旧目录）");
     } else {
@@ -618,16 +829,22 @@ fn install(silent: bool) {
     if addon_dir.exists() {
         let _ = fs::remove_dir_all(&addon_dir);
     }
-    for (rel, bytes) in PAYLOAD {
+    let total_files = PAYLOAD.len().max(1);
+    set_progress(2, 8, "正在释放程序文件…");
+    for (idx, (rel, bytes)) in PAYLOAD.iter().enumerate() {
         let p = dir.join(rel);
         if let Err(e) = write_file(&p, bytes) {
+            set_progress(2, PROG_PERCENT.load(Ordering::Relaxed), &format!("安装失败：{}", e));
             println!("[错误] {}", e);
             pause_if_needed(silent);
             return;
         }
+        let pct = 8 + (((idx + 1) * 54) / total_files) as u32;
+        set_progress(2, pct.min(62), &format!("正在释放程序文件（{}/{}）…", idx + 1, total_files));
     }
     println!("已释放 {} 个文件（公式引擎 WASM + 加载项界面 + 管理界面 + 本地服务 + 托盘 + CLI）", PAYLOAD.len());
 
+    set_progress(3, 65, "正在写入使用说明与卸载入口…");
     // 说明文件
     if let Err(e) = write_readme(&dir) {
         println!("[警告] 写使用说明失败：{}", e);
@@ -659,6 +876,7 @@ fn install(silent: bool) {
     let _ = fs::write(dir.join(UNINSTALL_CMD), bat.as_bytes());
 
     // 登记系统卸载入口（设置 → 应用 → 已安装的应用）
+    set_progress(3, 70, "正在登记卸载入口…");
     if register_uninstall_entry() {
         println!("已登记系统卸载入口：Windows「设置 → 应用 → 已安装的应用」→ MathCraft 公式编辑器");
     } else {
@@ -666,6 +884,7 @@ fn install(silent: bool) {
     }
 
     // 注册到 WPS
+    set_progress(4, 76, "正在写入 WPS 加载项配置…");
     match write_publish_xml() {
         Ok(p) => println!("已写入 WPS 加载项配置：{}", p.display()),
         Err(e) => {
@@ -676,6 +895,7 @@ fn install(silent: bool) {
     }
 
     // 开机自启 + 立即启动服务
+    set_progress(4, 82, "正在注册开机自启与托盘自启…");
     let svc = dir.join(SERVICE_EXE);
     if set_autostart(&svc) {
         println!("已注册登录自启：{}（HKCU Run）", svc.display());
@@ -693,6 +913,9 @@ fn install(silent: bool) {
     } else {
         println!("[提示] 未能写入「显示功能区分组名」设置；若MathCraft标签偏高，请在功能区空白处右键勾选该项");
     }
+    set_progress(5, 90, "正在启动本地服务…");
+    // 释放 8799：让新服务可以绑定；之后前端轮询会直接命中新服务的 /update/status（显示新版本）
+    stop_progress_server(prog_handle);
     if !health_ok(300) {
         let spawned = Command::new(&svc)
             .stdin(Stdio::null())
