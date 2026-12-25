@@ -794,17 +794,111 @@ fn wps_running() -> bool {
     crate::diag::wps_running()
 }
 
-fn log_tail(path: &Path, max_lines: usize) -> String {
-    let txt = match fs::read(path) {
-        Ok(b) => String::from_utf8_lossy(&b).to_string(),
+/// 读文件自 `offset` 起的**本次新增**内容（文件变短时退回从头读，但调用方仍只把非空内容当作本次写入）。
+fn read_new_since(path: &Path, offset: u64) -> String {
+    use std::io::Seek;
+    let mut f = match fs::File::open(path) {
+        Ok(f) => f,
         Err(_) => return String::new(),
     };
-    let lines: Vec<&str> = txt
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = if offset <= len { offset } else { 0 };
+    if f.seek(std::io::SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+/// 取文本末尾最多 `max_lines` 行，去掉空行与 `=====` 分隔行。
+fn tail_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text
         .lines()
+        .map(|l| l.trim_end_matches('\r'))
         .filter(|l| !l.trim().is_empty() && !l.starts_with("====="))
         .collect();
     let from = lines.len().saturating_sub(max_lines);
     lines[from..].join(" | ")
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+#[cfg(windows)]
+fn local_offset_secs() -> i64 {
+    #[repr(C)]
+    struct SystemTimeW {
+        y: u16,
+        mo: u16,
+        dow: u16,
+        d: u16,
+        h: u16,
+        mi: u16,
+        s: u16,
+        ms: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(st: *mut SystemTimeW);
+    }
+    unsafe {
+        let mut st = SystemTimeW { y: 0, mo: 0, dow: 0, d: 0, h: 0, mi: 0, s: 0, ms: 0 };
+        GetLocalTime(&mut st);
+        let days = days_from_civil(st.y as i64, st.mo as i64, st.d as i64);
+        let local = days * 86400 + st.h as i64 * 3600 + st.mi as i64 * 60 + st.s as i64;
+        let utc = now_secs();
+        let off = local - utc;
+        // 时区偏移为 15 分钟整数倍，取整消除秒级误差
+        ((off + 450) / 900) * 900
+    }
+}
+
+#[cfg(not(windows))]
+fn local_offset_secs() -> i64 {
+    0
+}
+
+/// Unix 秒 → 本地时间 HH:MM:SS
+fn fmt_local_hms(ts: i64) -> String {
+    if ts <= 0 {
+        return "—".to_string();
+    }
+    let secs = (ts + local_offset_secs()).rem_euclid(86400);
+    format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+}
+
+/// 组合安装器失败提示里的「本次日志」描述：
+/// - 只认本次启动安装器之后新写入 install.log / install-raw.log 的内容（按启动前字节偏移切分）；
+/// - 本次安装器没写 install.log（启动阶段即退出）时明确说明，不把上一次安装的旧日志当成本次日志；
+/// - `ilog_mtime`：install.log 最后写入时间（Unix 秒；0=无旧文件）；`raw_sep_time`：本次分隔行时间。
+fn describe_attempt_logs(ilog_new: &str, raw_new: &str, ilog_mtime: i64, raw_sep_time: i64) -> String {
+    let a = tail_lines(ilog_new, 3);
+    let b = tail_lines(raw_new, 2);
+    if !a.is_empty() {
+        let mut s = format!("本次安装器日志：{}", a);
+        if !b.is_empty() {
+            s.push_str(&format!(" | {}", b));
+        }
+        s
+    } else if !b.is_empty() {
+        format!("本次安装器未写入 install.log，install-raw.log 本次输出：{}", b)
+    } else {
+        let mut s = format!(
+            "本次安装器未写入 install.log（启动阶段即退出，未进入安装流程），install-raw.log 本次仅有 {} 的启动分隔行（无 stdout/stderr 输出）",
+            fmt_local_hms(raw_sep_time)
+        );
+        if ilog_mtime > 0 {
+            s.push_str(&format!("；上次 install.log 写入于 {}", fmt_local_hms(ilog_mtime)));
+        }
+        s
+    }
 }
 
 /// 启动更新安装器，并监视它是否真的开始安装：
@@ -817,11 +911,23 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
     let udir = updates_dir(base);
     let _ = fs::create_dir_all(&udir);
     let raw_path = udir.join("install-raw.log");
+    let ilog_path = udir.join("install.log");
+    // 启动前记录 install.log 已有字节数：失败时只取本次新增部分，避免把上一次安装的旧日志当成本次「日志尾部」
+    let ilog_offset = fs::metadata(&ilog_path).map(|m| m.len()).unwrap_or(0);
+    let raw_sep_time = now_secs();
+    let mut raw_offset = fs::metadata(&raw_path).map(|m| m.len()).unwrap_or(0);
     let mut cmd = Command::new(&exe);
     cmd.arg("--silent").stdin(Stdio::null());
     match fs::OpenOptions::new().create(true).append(true).open(&raw_path) {
         Ok(mut f) => {
-            let _ = writeln!(f, "\n===== [{}] 服务启动安装器：{} ————", now_secs(), exe.display());
+            let _ = writeln!(
+                f,
+                "\n===== [{} | {}] 服务启动安装器：{} ————",
+                raw_sep_time,
+                fmt_local_hms(raw_sep_time),
+                exe.display()
+            );
+            raw_offset = f.metadata().map(|m| m.len()).unwrap_or(raw_offset);
             match f.try_clone() {
                 Ok(f2) => {
                     cmd.stdout(Stdio::from(f)).stderr(Stdio::from(f2));
@@ -848,6 +954,7 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
     let b3 = base.to_path_buf();
     let v3 = ver.to_string();
     let raw3 = raw_path.clone();
+    let ilog_p = ilog_path.clone();
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
         loop {
@@ -859,10 +966,18 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
                         Some(c) => format!("退出码 {}", c),
                         None => "被系统终止".to_string(),
                     };
-                    let ilog_p = updates_dir(&b3).join("install.log");
-                    let a = log_tail(&ilog_p, 3);
-                    let b = log_tail(&raw3, 2);
-                    let tail = if a.is_empty() { b } else if b.is_empty() { a } else { format!("{} | {}", a, b) };
+                    let ilog_new = read_new_since(&ilog_p, ilog_offset);
+                    let raw_new = read_new_since(&raw3, raw_offset);
+                    let ilog_mtime = match fs::metadata(&ilog_p) {
+                        Ok(m) => m
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0),
+                        Err(_) => 0,
+                    };
+                    let log_desc = describe_attempt_logs(&ilog_new, &raw_new, ilog_mtime, raw_sep_time);
                     let setup = installer_path(&b3, &v3).display().to_string();
                     let code_hint = if st.code() == Some(5) {
                         "退出码 5 常见于服务运行在受限/沙箱环境（子进程在启动阶段即被系统终止），手动运行即可。"
@@ -881,11 +996,11 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
                     );
                     if still_installing {
                         let msg = format!(
-                            "安装失败：安装器（pid={}）在 {:.1} 秒后退出（{}）{}，旧服务仍在运行、程序文件未更新。{}请手动运行：\"{}\" --silent（或双击该安装包），完成后重新打开更新面板。日志：{} / {}",
+                            "安装失败：安装器（pid={}）在 {:.1} 秒后退出（{}），旧服务仍在运行、程序文件未更新。{}。{}请手动运行：\"{}\" --silent（或双击该安装包），完成后重新打开更新面板。日志文件：{} / {}",
                             pid,
                             ms as f64 / 1000.0,
                             code_txt,
-                            if tail.is_empty() { String::new() } else { format!("；日志尾部：{}", tail) },
+                            log_desc,
                             code_hint,
                             setup,
                             ilog_p.display(),
@@ -1274,6 +1389,43 @@ mod tests {
             "2222222222222222222222222222222222222222222222222222222222222222"
         );
         assert!(parse_sums(t, "nope.exe").is_none());
+    }
+
+    #[test]
+    fn attempt_logs_only_use_this_run_and_flag_stale_ilog() {
+        // 1) 本次安装器没写 install.log（受限环境启动阶段即退出）：不得引用上一次旧日志，只说明事实与上次写入时间
+        let sep = 1798212119i64;
+        let last = sep - 7 * 60 - 50;
+        let desc = describe_attempt_logs("", "", last, sep);
+        assert!(desc.contains("未写入 install.log"), "{}", desc);
+        assert!(desc.contains(&fmt_local_hms(sep)), "{}", desc);
+        assert!(desc.contains(&format!("上次 install.log 写入于 {}", fmt_local_hms(last))), "{}", desc);
+        assert!(!desc.contains("本地服务已就绪"), "{}", desc);
+        // 没有旧 install.log 时不提「上次」
+        let desc0 = describe_attempt_logs("", "", 0, sep);
+        assert!(!desc0.contains("上次 install.log"), "{}", desc0);
+        // 2) 本次写入的日志：只显示新增行，过滤分隔行/空行，保留末尾 3 行
+        let ilog = "old line\n[23:30:01.000] [install] 安装器启动\n[23:30:01.100] [install] 停止旧服务/托盘…\n[23:30:01.300] [install] 旧服务/托盘已停止\n";
+        let raw = "===== [1 | 00:00:01] 服务启动安装器：x ————\nhello from stderr\n";
+        let d2 = describe_attempt_logs(ilog, raw, 0, sep);
+        assert!(d2.contains("本次安装器日志"), "{}", d2);
+        assert!(d2.contains("安装器启动") && !d2.contains("old line") && !d2.contains("====="), "{}", d2);
+        assert!(d2.contains("hello from stderr"), "{}", d2);
+        // 3) 只有 raw 输出：注明本次未写 install.log
+        let d3 = describe_attempt_logs("", raw, last, sep);
+        assert!(d3.contains("未写入 install.log") && d3.contains("hello from stderr"), "{}", d3);
+        // 4) read_new_since：按偏移只取新增
+        let p = std::env::temp_dir().join(format!("mc_attempt_log_{}.log", std::process::id()));
+        let _ = fs::write(&p, "old1\nold2\n");
+        let off = fs::metadata(&p).unwrap().len();
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&p).unwrap();
+            let _ = writeln!(f, "new-in-this-run");
+        }
+        let got = read_new_since(&p, off);
+        let _ = fs::remove_file(&p);
+        assert!(got.contains("new-in-this-run") && !got.contains("old1"), "{}", got);
+        assert_eq!(read_new_since(&p, 0), "");
     }
 
     #[test]

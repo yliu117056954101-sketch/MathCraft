@@ -1,5 +1,13 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.5.13 · Windows 64 位 · 离线安装包
+版本 1.5.14 · Windows 64 位 · 离线安装包
+
+1.5.14 更新要点（安装失败提示只取本次日志，不再误引上次 install.log 旧内容）
+  · 服务启动安装器前记录 install.log / install-raw.log 的字节偏移；安装器提前退出时只取本次新增部分。
+  · 本次安装器启动阶段即退出、没写 install.log 时，提示不再显示上一次安装的旧日志，而是明确写：
+    「本次安装器未写入 install.log（启动阶段即退出，未进入安装流程），install-raw.log 本次仅有 HH:MM:SS 的
+    启动分隔行（无 stdout/stderr 输出）；上次 install.log 写入于 HH:MM:SS」。
+  · install-raw.log 分隔行附本地时间：===== [时间戳 | HH:MM:SS] 服务启动安装器：…；本次有日志时显示
+    「本次安装器日志：…」。
 
 1.5.13 更新要点（空版本：仅版本号 +1，用于验证在线更新）
   · 本版无功能改动（与 1.5.12 相同，仅版本号 1.5.12→1.5.13），用于从 1.5.10 / 1.5.11 / 1.5.12 走一遍在线更新：
@@ -425,8 +433,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.5.13 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.13。
+  update --skip 1.5.14 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.14。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

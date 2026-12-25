@@ -5,7 +5,7 @@ MathCraft 是一个本地离线的公式编辑器：**LaTeX 源码输入 + 实�
 
 - 引擎内核（`engine/`）是纯 Rust 的 `eqx` crate：LaTeX 子集解析 → 排版 → 渲染 PNG；可被其它外壳复用。
 - WPS 版外壳在 `wps/`：`eqx → WASM`、任务窗格网页、管理页、本地服务（127.0.0.1:8799）、托盘程序（`wps/tray`）、离线安装器。
-- 当前版本：**1.5.13**（`v1.5.13` tag）。
+- 当前版本：**1.5.14**（`v1.5.14` tag）。
 - **PES 绑定**：`project-id: 1512b8`（本地专家库 `1512b8-MathCraft`，一项目一专家）。
 
 ## 背景：为什么会有 MathCraft
@@ -88,13 +88,13 @@ MathCraft/
 
 ## 安装 / 卸载
 
-- 安装（先完全退出 WPS）：`MathCraft-Setup-1.5.13.exe`（静默：`--silent`）。
+- 安装（先完全退出 WPS）：`MathCraft-Setup-1.5.14.exe`（静默：`--silent`）。
   - 解到 `%LOCALAPPDATA%\MathCraft`；写 `%APPDATA%\kingsoft\wps\jsaddons\publish.xml`（加载项名 `MathCraftWps`，旧条目清掉）；
   - 注册开机自启 `HKCU\...\Run\MathCraftService`；拉起本地服务 8799；开启 WPS 文字「显示功能区分组名」（保证自定义选项卡与内置选项卡等高）。
 - 卸载（任一方式）：
   - **Windows 设置 → 应用 → 已安装的应用 → MathCraft 公式编辑器 → 卸载**（安装器已登记当前用户的卸载入口，无需管理员）；
   - 运行 `%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd`；
-  - 或 `MathCraft-Setup-1.5.13.exe --uninstall`（静默加 `--silent`）。
+  - 或 `MathCraft-Setup-1.5.14.exe --uninstall`（静默加 `--silent`）。
   卸载会停止 8799 服务、删开机自启 `MathCraftService`、从 `publish.xml` 移除 `MathCraftWps`、注销卸载入口并删除 `%LOCALAPPDATA%\MathCraft`；WPS 下次打开不再加载 MathCraft。
 - 浏览器本地预览（不需要 WPS）：
   ```bash
@@ -108,22 +108,22 @@ MathCraft/
 把下面整段直接复制给另一台 Windows 电脑上的 AI agent（能执行命令行/下载文件即可）：
 
 ```text
-请帮我在这台 Windows 电脑上安装 MathCraft 1.5.13（WPS 文字公式编辑器加载项）。步骤：
+请帮我在这台 Windows 电脑上安装 MathCraft 1.5.14（WPS 文字公式编辑器加载项）。步骤：
 1）确认已安装 WPS 文字；
 2）彻底结束所有 WPS 进程（wps.exe、wpscloudsvr.exe、promecefpluginhost.exe，
    可用 taskkill /F /IM xxx /T，或提示用户手动退出；wpscloudsvr 可能被守护进程再次拉起，
    稍等几秒再结束一次并确认进程已清零；若 WPS 里有未保存文档请先提醒用户保存）；
 3）打开 Release 页下载安装包：
-   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.13
-   下载 MathCraft-Setup-1.5.13.exe（或 MathCraft-1.5.13-offline.zip 解压出 exe、CLI 和使用说明）；
-4）运行 MathCraft-Setup-1.5.13.exe --silent 静默安装（也可去掉 --silent 双击走图形界面），
+   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.14
+   下载 MathCraft-Setup-1.5.14.exe（或 MathCraft-1.5.14-offline.zip 解压出 exe、CLI 和使用说明）；
+4）运行 MathCraft-Setup-1.5.14.exe --silent 静默安装（也可去掉 --silent 双击走图形界面），
    等待约 10 秒；
 5）验证：curl http://127.0.0.1:8799/health 返回 {"ok":true,"name":"MathCraft",...}；
-   确认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.5.13；
+   确认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.5.14；
    确认 %APPDATA%\kingsoft\wps\jsaddons\publish.xml 含 MathCraftWps；
 6）启动 WPS 文字，若弹出加载项信任提示选信任/允许（对话框默认按钮就是「确定」，按 Enter 即可）；
    若功能区还没出现「MathCraft」选项卡，完全退出 WPS 后重新打开一次文档；
-   确认功能区出现「MathCraft」选项卡，点「插入/编辑公式」能打开任务窗格（标题含 v1.5.13）。
+   确认功能区出现「MathCraft」选项卡，点「插入/编辑公式」能打开任务窗格（标题含 v1.5.14）。
 如果失败，把报错输出和 %LOCALAPPDATA%\MathCraft\service.log 末尾 20 行发给我。
 ```
 
@@ -196,6 +196,14 @@ node script_metrics_test.mjs    # 普通侧上下标垂直定位回归（CLI ren
   - 检查失败/无新版本时明确禁用下载/更新/跳过；禁用主按钮改为灰色（不再橙色）。
 - **doctor**：【更新状态】按 `errorKind` 区分提示（check→稍后重试不影响已装版本；download→重试下载；install→手动运行安装包并显示限流预计恢复时间）。
 
+## 失败提示只取本次日志（1.5.14 起）
+
+- 服务启动安装器前记录 `updates\install.log` 与 `install-raw.log` 的当前字节偏移；安装器提前退出时只读取**本次新增**部分作为提示里的日志：
+  - 本次安装器未写 `install.log`（启动阶段即退出）：明确写「本次安装器未写入 install.log（启动阶段即退出，未进入安装流程），install-raw.log 本次仅有 HH:MM:SS 的启动分隔行（无 stdout/stderr 输出）；上次 install.log 写入于 HH:MM:SS」——不再把上一次安装的旧日志当成「日志尾部」；
+  - 本次有写入时显示「本次安装器日志：…」；只有 raw 输出时提示「本次安装器未写入 install.log，install-raw.log 本次输出：…」。
+- `install-raw.log` 的分隔行带本地时间：`===== [1798212119 | 23:21:59] 服务启动安装器：… ————`。
+- 提示末尾列出两个日志文件路径；45 秒超时提示保持不变。
+
 ## 更新安装失败兜底与日志（1.5.10 起）
 
 - **安装日志**：`updates\install.log`（安装器自己写的结构化阶段日志，带时间戳：启动参数/pid → 停止旧服务 → 接管进度端口 → 释放文件 → publish.xml → 启动服务 → 退出）；`updates\install-raw.log`（服务重定向的安装器 stdout/stderr，含 panic 与分隔行）。服务启动安装器时同时写一行 `===== [时间] 服务启动安装器：…`。
@@ -266,7 +274,7 @@ WPS 的 Web 加载项按需异步挂载：残留旧 `wps.exe`（尤其无窗口�
 - 联网（1.4.1 起）：不调用外部 `curl.exe`，用内置 HTTPS 客户端依次尝试 **直连 → 环境代理**（`HTTPS_PROXY`/`ALL_PROXY` 等）**→ 系统代理**（Windows「Internet 选项」`ProxyEnable`/`ProxyServer`），任一可用即成功并记忆该方式。全部失败时面板 `message` 会列出每种方式各自的原因（例如直连超时、某代理连不上、环境代理变量无法解析），完整记录写入 `service.log`。
 - 服务接口：`GET /update/status`、`POST /update/config|check|download|install`；设置存 `%LOCALAPPDATA%\MathCraft\update.json`，安装包存 `updates\`。
 - CLI：`mathcraft-cli update`（状态）、`update --check|--download|--install`、`update --auto-check on|off --auto-download on|off --auto-install on|off`、`--skip VER / --clear-skip`。
-- 注意：从 1.3.3 及更早版本升级，需先手动安装一次 1.5.13（旧版无更新接口）；1.4.0 若有更新检查报 `curl 退出码 5` 的环境问题、或 ≤1.4.1 曾被行内基线的 `w:position` 残留影响，也直接手动装 1.5.13 即可。需要能访问 GitHub（或其可用代理）。
+- 注意：从 1.3.3 及更早版本升级，需先手动安装一次 1.5.14（旧版无更新接口）；1.4.0 若有更新检查报 `curl 退出码 5` 的环境问题、或 ≤1.4.1 曾被行内基线的 `w:position` 残留影响，也直接手动装 1.5.14 即可。需要能访问 GitHub（或其可用代理）。
 
 ## 无窗口写入：mathcraft-cli（给 agent / 自动化）
 
@@ -302,4 +310,4 @@ mathcraft-cli render  --latex "x^2+y^2" --out f.png
 ## 版本约定
 
 - 版本号三处同步：`wps/installer/Cargo.toml`、`wps/service/Cargo.toml`、`wps/addon/package.json`（以及窗格标题/安装器 `VERSION`）。
-- 每次发版：改版本 → `tools\build-wps.ps1` → 打 zip → commit + tag（如 `v1.5.13`）。
+- 每次发版：改版本 → `tools\build-wps.ps1` → 打 zip → commit + tag（如 `v1.5.14`）。
