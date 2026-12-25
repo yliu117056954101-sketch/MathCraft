@@ -236,6 +236,11 @@ impl Font {
         vals.get(gid).map(|v| v.value as f32 / self.upem)
     }
 
+    /// 直接把字形轮廓交给任意 OutlineBuilder（SVG 导出用，不经过 tiny-skia Path）。
+    pub fn outline_direct<B: OutlineBuilder>(&self, gid: GlyphId, b: &mut B) -> bool {
+        self.face.outline_glyph(gid, b).is_some()
+    }
+
     /// 把字形轮廓追加到 PathBuilder。
     /// `origin_x/origin_y` 是像素坐标的基线原点；`size_px` 是字号像素；y 轴翻转。
     pub fn outline_to_path(&self, gid: GlyphId, origin_x: f32, origin_y: f32, size_px: f32, pb: &mut PathBuilder) -> bool {

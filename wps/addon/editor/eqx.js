@@ -59,6 +59,11 @@
       return this._withStr(latex, (p, l) => this._takeBytes(this.x.render_latex(p, l, px, display ? 1 : 0)));
     }
 
+    /** LaTeX → SVG 矢量图文本（透明底，字形已转 path） */
+    renderSvg(latex, px, display) {
+      return this._withStr(latex, (p, l) => this._takeStr(this.x.render_svg(p, l, px, display ? 1 : 0)));
+    }
+
     /** 与 renderLatex 同参数渲染后的尺寸/基线信息：{ width, height, belowBaselinePx } */
     renderMetrics(latex, px, display) {
       return this._withStr(latex, (p, l) => {

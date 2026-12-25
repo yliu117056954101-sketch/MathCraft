@@ -431,6 +431,16 @@ pub unsafe extern "C" fn render_metrics(ptr: *const u8, len: usize, px: f32, dis
     }
 }
 
+/// LaTeX → SVG 矢量图（透明底；UTF-8 SVG 文本，字形轮廓已转 path，不依赖查看端字体）
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn render_svg(ptr: *const u8, len: usize, px: f32, display: i32) -> *mut u8 {
+    let s = unsafe { read_str(ptr, len) };
+    let node = eqx::latex::parse_latex(&s);
+    let font = Font::shared_math();
+    let img = eqx::render::render_node_svg(&node, font, px, display != 0, 12.0);
+    put_str(img.svg)
+}
+
 // ---------- 编辑器状态 ----------
 
 fn style_of(display: bool) -> Style {

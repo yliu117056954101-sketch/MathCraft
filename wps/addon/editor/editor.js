@@ -635,6 +635,35 @@
     }
   }
 
+  /** 导出当前公式为 SVG 矢量图（透明底，字形轮廓已转 path，不依赖查看端字体） */
+  function exportSvg() {
+    const src = getSource();
+    const v = validateSource(src);
+    if (!v.ok) {
+      if (v.error) showError(v.error, false);
+      return;
+    }
+    try {
+      const svg = eqx.renderSvg(v.norm, 288, !!state.display);
+      if (!svg || svg.indexOf("<svg") !== 0) {
+        toast("SVG 生成失败");
+        return;
+      }
+      const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "mathcraft-" + Date.now() + ".svg";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast("已导出 SVG 矢量图");
+    } catch (e) {
+      toast("SVG 导出失败：" + (e && e.message ? e.message : e));
+    }
+  }
+
   async function exportFormula(norm) {
     const eqx = state.eqx;
     const rawPng = eqx.renderLatex(norm, 288, state.display);
@@ -961,6 +990,7 @@
       updateChrome();
       scheduleRefresh(0);
     });
+    bind("btnSvg", exportSvg);
     bind("btnInline", () => {
       if (state.display) {
         state.display = false;

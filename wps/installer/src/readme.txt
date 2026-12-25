@@ -1,5 +1,11 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.6.1 · Windows 64 位 · 离线安装包
+版本 1.6.2 · Windows 64 位 · 离线安装包
+
+1.6.2 更新要点（SVG 矢量输出）
+  · 引擎新增 SVG 输出（render_node_svg / render_latex_svg）：字形轮廓转 path、规则线转 rect，颜色跟随 \textcolor/\color，
+    不依赖查看端字体，放大/打印不糊。
+  · CLI：mathcraft-cli render --latex … --out f.svg --svg（透明底 SVG；JSON 输出 widthPx/heightPx/widthPt/…/svgBytes）。
+  · 任务窗格工具栏新增「SVG」按钮：把当前公式导出为 SVG 文件（透明底）。
 
 1.6.1 更新要点（补齐高频 LaTeX 命令）
   · 字体变体：\mathbf \mathit \mathbb \mathcal \mathfrak \mathsf \mathtt \boldsymbol \bm（Unicode 数学字母，
@@ -481,8 +487,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.6.1 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.1。
+  update --skip 1.6.2 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.2。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

@@ -121,3 +121,112 @@ pub fn render_latex_png(latex: &str, px_per_em: f32, display: bool) -> Result<Pn
     let node = crate::latex::parse_latex(latex);
     render_node_png(&node, &font, px_per_em, display, 16.0)
 }
+
+// ---------- SVG 矢量输出 ----------
+
+/// 矢量输出结果：svg 文本 + 像素尺寸 + 基线到图片底边距离（与 PngImage 同口径，便于 CLI 换算 pt）
+pub struct SvgImage {
+    pub svg: String,
+    pub width: u32,
+    pub height: u32,
+    pub below_baseline_px: f32,
+}
+
+struct SvgOutline<'a> {
+    d: &'a mut String,
+    ox: f32,
+    oy: f32,
+    s: f32,
+    sx: f32,
+}
+
+impl ttf_parser::OutlineBuilder for SvgOutline<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.d.push_str(&format!("M{:.2} {:.2}", self.ox + x * self.s * self.sx, self.oy - y * self.s));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.d.push_str(&format!("L{:.2} {:.2}", self.ox + x * self.s * self.sx, self.oy - y * self.s));
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.d.push_str(&format!(
+            "Q{:.2} {:.2} {:.2} {:.2}",
+            self.ox + x1 * self.s * self.sx,
+            self.oy - y1 * self.s,
+            self.ox + x * self.s * self.sx,
+            self.oy - y * self.s
+        ));
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.d.push_str(&format!(
+            "C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
+            self.ox + x1 * self.s * self.sx,
+            self.oy - y1 * self.s,
+            self.ox + x2 * self.s * self.sx,
+            self.oy - y2 * self.s,
+            self.ox + x * self.s * self.sx,
+            self.oy - y * self.s
+        ));
+    }
+    fn close(&mut self) {
+        self.d.push('Z');
+    }
+}
+
+fn svg_color(c: Option<[u8; 3]>) -> String {
+    match c {
+        Some([r, g, b]) => format!("#{:02x}{:02x}{:02x}", r, g, b),
+        None => "#11141c".to_string(),
+    }
+}
+
+/// 节点 → 纯路径 SVG（透明背景；字形轮廓转 path，不依赖查看端字体）。
+pub fn render_node_svg(node: &Node, font: &Font, px_per_em: f32, display: bool, pad: f32) -> SvgImage {
+    let style = Style::root(display);
+    let lb = layout(node, font, style);
+    let scale = px_per_em;
+    let w = ((lb.width * scale) + 2.0 * pad).ceil().max(1.0);
+    let h = (((lb.ascent + lb.descent) * scale) + 2.0 * pad).ceil().max(1.0);
+    let base_x = pad;
+    let base_y = pad + lb.ascent * scale;
+    let mut out = String::new();
+    out.push_str(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">",
+        w as u32, h as u32, w as u32, h as u32
+    ));
+    for it in &lb.items {
+        match it {
+            Item::Glyph { gid, x, y, size, sx, color } => {
+                let gx = base_x + x * scale;
+                let gy = base_y - y * scale;
+                let mut d = String::new();
+                // 轮廓坐标是字体单位（upem），换算成像素：size*scale / upem
+                let mut b = SvgOutline { d: &mut d, ox: gx, oy: gy, s: size * scale / font.upem, sx: *sx };
+                if font.outline_direct(GlyphId(*gid), &mut b) && !d.is_empty() {
+                    out.push_str(&format!("<path fill=\"{}\" d=\"{}\"/>", svg_color(*color), d));
+                }
+            }
+            Item::Rule { x, y, w: rw, h: rh, color } => {
+                let rx = base_x + x * scale;
+                let ry = base_y - y * scale - rh * scale;
+                out.push_str(&format!(
+                    "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\"/>",
+                    rx,
+                    ry,
+                    (rw * scale).max(0.0),
+                    (rh * scale).max(0.0),
+                    svg_color(*color)
+                ));
+            }
+        }
+    }
+    out.push_str("</svg>");
+    let below = (h - base_y).max(0.0);
+    SvgImage { svg: out, width: w as u32, height: h as u32, below_baseline_px: below }
+}
+
+/// 便捷入口：LaTeX → SVG
+pub fn render_latex_svg(latex: &str, px_per_em: f32, display: bool) -> SvgImage {
+    let font = Font::default_math();
+    let node = crate::latex::parse_latex(latex);
+    render_node_svg(&node, &font, px_per_em, display, 12.0)
+}

@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.6.1";
+const VERSION: &str = "1.6.2";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -94,7 +94,7 @@ fn print_help() {
                         [--at end | --after "文字" | --para N | --cell R,C]
   mathcraft-cli replace --docx IN (--out OUT | --in-place) --latex NEW
                         (--index N | --match "旧LaTeX") [--size 12] [--display | --inline] [--no-baseline]
-  mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display]
+  mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display] [--svg]（--svg 输出矢量 SVG 到 --out）
   mathcraft-cli fix-baseline --docx IN (--out OUT | --in-place)
   mathcraft-cli update  [--check | --download | --install]
                         [--auto-check on|off] [--auto-download on|off] [--auto-install on|off]
@@ -1751,11 +1751,65 @@ fn cmd_pane(a: &Args) -> Result<Value, String> {
     }))
 }
 
+struct SvgRendered {
+    svg: String,
+    width_px: u32,
+    height_px: u32,
+    width_pt: f32,
+    height_pt: f32,
+    below_pt: f32,
+}
+
+fn render_formula_svg(latex: &str, size: f32, display: bool) -> Result<SvgRendered, String> {
+    if latex.trim().is_empty() {
+        return Err("LaTeX 不能为空".into());
+    }
+    let node = eqx::latex::parse_latex(latex);
+    let font = Font::shared_math();
+    let img = eqx::render::render_node_svg(&node, font, PX_PER_EM, display, 12.0);
+    let width_pt = img.width as f32 * size / PX_PER_EM;
+    let height_pt = img.height as f32 * size / PX_PER_EM;
+    let below_pt = img.below_baseline_px * size / PX_PER_EM;
+    Ok(SvgRendered {
+        svg: img.svg,
+        width_px: img.width,
+        height_px: img.height,
+        width_pt,
+        height_pt,
+        below_pt,
+    })
+}
+
 fn cmd_render(a: &Args) -> Result<Value, String> {
     let latex = a.need("latex")?;
     let out = a.need("out")?;
     let size = a.size()?;
     let display = a.has("display");
+    if a.has("svg") {
+        let s = render_formula_svg(latex, size, display)?;
+        let p = Path::new(out);
+        if let Some(par) = p.parent() {
+            if !par.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(par);
+            }
+        }
+        fs::write(p, &s.svg).map_err(|e| format!("写 {} 失败：{}", out, e))?;
+        return Ok(json!({
+            "ok": true,
+            "action": "render",
+            "format": "svg",
+            "out": out,
+            "latex": latex,
+            "fontSize": size as i64,
+            "display": display,
+            "widthPx": s.width_px,
+            "heightPx": s.height_px,
+            "widthPt": round2(s.width_pt),
+            "heightPt": round2(s.height_pt),
+            "belowBaselinePt": round2(s.below_pt),
+            "svgBytes": s.svg.len(),
+        }));
+    }
     let r = render_formula(latex, size, display)?;
     let p = Path::new(out);
     if let Some(par) = p.parent() {
