@@ -903,8 +903,11 @@ fn stretchy_delim(ch: &str, target_h: f32, axis: f32, font: &Font, sz: f32) -> O
     }
     let center = (y0 + y1) / 2.0 * g_size;
     let yb = axis - center;
-    let w = (x1 - x0) * g_size;
-    let adv = w + 0.04 * sz;
+    // 水平占位必须用字形实际 advance（含左右侧留白），不能只用墨迹宽度：
+    // 伸缩括号等变体的墨迹远窄于 advance，按墨迹宽度会让右括号内移/贴边裁切、与左括号不对称。
+    let ink_w = (x1 - x0) * g_size;
+    let adv_natural = font.advance_em(vgid) * g_size;
+    let adv = if adv_natural <= 0.0 { ink_w + 0.08 * sz } else { adv_natural.max(ink_w) };
     let items = vec![Item::Glyph { gid: vgid.0, x: (x0 * g_size).min(0.0), y: yb, size: g_size, sx: 1.0 }];
     let asc = (yb + y1 * g_size).max(0.0);
     let desc = (-(yb + y0 * g_size)).max(0.0);
@@ -1015,4 +1018,23 @@ fn layout_matrix(rows: &[Vec<Node>], left: &str, right: &str, aligned: bool, cas
     out.ascent = ascent;
     out.descent = descent;
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stretchy_delim_advance_uses_glyph_advance() {
+        // 回归：曾用墨迹宽度 (x1-x0) 当作括号 advance，导致 \binom/矩阵的右括号内移、偏右/裁切
+        let font = Font::default_math();
+        let (adv, items, _, _) = stretchy_delim("(", 1.3, 0.25, &font, 1.0).expect("paren");
+        let Item::Glyph { gid, size, .. } = items[0] else { panic!("glyph item") };
+        let natural = font.advance_em(GlyphId(gid)) * size;
+        assert!(natural > 0.0);
+        assert!((adv - natural.max(0.0)).abs() < 1e-4, "adv={adv} natural={natural}");
+        assert!(adv >= 0.40, "advance should include side bearings, got {adv}");
+        let (adv_r, _, _, _) = stretchy_delim(")", 1.3, 0.25, &font, 1.0).expect("paren");
+        assert!((adv - adv_r).abs() < 1e-4, "left/right advances differ: {adv} vs {adv_r}");
+    }
 }
