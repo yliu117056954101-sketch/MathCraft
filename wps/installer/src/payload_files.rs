@@ -1,5 +1,7 @@
 // 自动生成：安装包内嵌的加载项与本地服务文件（勿手改，由 tools/build-wps.ps1 生成）
 pub const PAYLOAD: &[(&str, &[u8])] = &[
+    ("addon/core/formula-meta.js", include_bytes!("../payload/addon/core/formula-meta.js")),
+    ("addon/core/host-api.js", include_bytes!("../payload/addon/core/host-api.js")),
     ("addon/editor/bridges.js", include_bytes!("../payload/addon/editor/bridges.js")),
     ("addon/editor/editor.css", include_bytes!("../payload/addon/editor/editor.css")),
     ("addon/editor/editor.js", include_bytes!("../payload/addon/editor/editor.js")),

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
 
+const metaCode = fs.readFileSync(new URL("../wps/addon/core/formula-meta.js", import.meta.url), "utf8");
 const code = fs.readFileSync(new URL("../wps/addon/editor/bridges.js", import.meta.url), "utf8");
 
 function makeShape(doc, latex, size = 12, display = false) {
@@ -72,6 +73,7 @@ const ctx = {
   fetch: async () => ({ ok: false }),
 };
 vm.createContext(ctx);
+vm.runInContext(metaCode, ctx); // 宿主无关公共内核：FormulaMeta（bridges.js 依赖）
 vm.runInContext(code, ctx);
 const { WpsBridge } = ctx.window.FormulaBridges;
 

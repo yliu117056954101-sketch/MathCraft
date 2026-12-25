@@ -1,41 +1,18 @@
-// 公式元数据编解码（与 WordCraft fork 的 FormulaMeta/alt 兼容）+ WPS / 本地模拟两种桥
+// 宿主适配器实现（WPS 文字加载项 WpsBridge / 本地模拟 MockBridge）
+// 元数据编解码已抽到宿主无关的公共内核 core/formula-meta.js（FormulaMeta）；这里只做兼容导出。
+// 适配器契约与能力声明见 core/host-api.js 与 docs/host-adapter.md。
 (function () {
   "use strict";
 
-  const enc = new TextEncoder();
-  const dec = new TextDecoder();
-
-  function b64Utf8(str) {
-    const bytes = enc.encode(str);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
-  }
-  function unb64Utf8(b64) {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return dec.decode(bytes);
-  }
-
-  /** alt 文本：formula:v1:<base64(JSON{latex,fontSize,display})>，与 WordCraft 版一致 */
-  function encodeFormulaAlt(meta) {
-    return "formula:v1:" + b64Utf8(JSON.stringify(meta));
-  }
-  function decodeFormulaAlt(alt) {
-    if (!alt || typeof alt !== "string" || !alt.startsWith("formula:v1:")) return null;
-    try {
-      const v = JSON.parse(unb64Utf8(alt.slice("formula:v1:".length)));
-      if (typeof v.latex !== "string") return null;
-      return { latex: v.latex, fontSize: Number(v.fontSize) || 12, display: !!v.display };
-    } catch (e) {
-      return null;
-    }
-  }
+  const encodeFormulaAlt = (meta) => FormulaMeta.encode(meta);
+  const decodeFormulaAlt = (alt) => FormulaMeta.decode(alt);
 
   /** 本地模拟文档（浏览器直接打开 taskpane.html 时用） */
   class MockBridge {
     constructor(onChange) {
+      this.name = "mock";
+      // 能力声明：本地模拟文档（无真实宿主文档 API；无基线对齐）
+      this.capabilities = { insert: true, replace: true, readSelection: false, baseline: false, contextFontSize: true };
       this.isMock = true;
       this.items = [];
       this.nextId = 1;
@@ -69,6 +46,9 @@
    */
   class WpsBridge {
     constructor() {
+      this.name = "wps";
+      // 能力声明：WPS 文字（InlineShapes/AlternativeText/Font.Position 均已实测）
+      this.capabilities = { insert: true, replace: true, readSelection: true, baseline: true, contextFontSize: true };
       this.isMock = false;
       this.editingShape = null;
       let app = null;

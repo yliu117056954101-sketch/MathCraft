@@ -1386,14 +1386,17 @@
       setPalTab("tpl");
 
       const params = new URLSearchParams(location.search);
-      const inWps = typeof window.wps !== "undefined" && window.wps && typeof window.wps.WpsApplication === "function";
-      if (params.get("mock") === "1" || !inWps) {
-        state.mock = new FormulaBridges.MockBridge(renderMockDoc);
+      // 宿主适配层（core/host-api.js）：编辑器只通过 state.bridge 的契约方法操作文档
+      const hostId = params.get("mock") === "1" ? "mock" : MathCraftHost.detect(window);
+      if (hostId !== "wps") {
+        state.mock = MathCraftHost.create("mock", { onChange: renderMockDoc });
         state.bridge = state.mock;
         $("mockDoc").hidden = false;
-        $("subtitle").textContent = "本地模拟模式（未在 WPS 中运行）";
+        $("subtitle").textContent = hostId === "mock"
+          ? "本地模拟模式（未在 WPS 中运行）"
+          : "本地模拟模式（宿主 " + hostId + " 的适配器尚未实现）";
       } else {
-        state.bridge = new FormulaBridges.WpsBridge();
+        state.bridge = MathCraftHost.create("wps");
         $("mockDoc").hidden = true;
         const b = state.bridge;
         let dk = "";

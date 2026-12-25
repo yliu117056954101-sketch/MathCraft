@@ -1,5 +1,13 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.5.19 · Windows 64 位 · 离线安装包
+版本 1.6.0 · Windows 64 位 · 离线安装包
+
+1.6.0 更新要点（公共内核 + 宿主适配层 + 公式元数据规范）
+  · 公式元数据规范 formula:v1:<base64(JSON{latex,fontSize,display})> 抽为宿主无关的公共实现
+    wps/addon/core/formula-meta.js（WPS 加载项、CLI 与未来 Word/WordCraft 外壳共用同一格式）。
+  · 新增宿主适配层 wps/addon/core/host-api.js：编辑器只通过适配器契约操作文档（插入/替换/读选区/字体字号/基线），
+    宿主探测：WPS（已实现）、Word（Office.js，预留）、WordCraft（预留）、mock（本地模拟）；
+    接入新宿主的步骤见 docs/host-adapter.md。
+  · 本版功能与 1.5.19 一致，无用户可见变化（架构重构）。
 
 1.5.19 更新要点（已是最新版本时按钮禁用与状态显示修正）
   · 已是最新版本（当前 = 最新）时：面板/管理页「立即更新」按钮禁用（灰色），不再因旧更新包残留显示「已校验」；
@@ -464,8 +472,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.5.19 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.5.19。
+  update --skip 1.6.0 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.0。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
