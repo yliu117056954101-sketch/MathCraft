@@ -15,19 +15,19 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
 const st = {
-  ok: true, current: '1.5.3', latest: '1.5.4', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.5.4（当前 v1.5.3）', wpsRunning: false, pendingInstall: false,
-  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.4',
+  ok: true, current: '1.5.4', latest: '1.5.5', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.5.5（当前 v1.5.4）', wpsRunning: false, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.5.5',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
-  wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
+  wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 1,
   lastRibbonRequestAt: 1790000000, addonRequestCount: 8, addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
 };
 const diag = {
-  ok: true, version: '1.5.3', addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
-  wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
-  wpsProcesses: [{ pid: 100, startedAt: 1789999000, hasWindow: true, residual: false },
-                 { pid: 101, startedAt: 1789999001, hasWindow: false, residual: false }],
+  ok: true, version: '1.5.4', addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
+  wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 1,
+  wpsProcesses: [{ pid: 100, startedAt: 1789999500, hasWindow: true, residual: false },
+                 { pid: 101, startedAt: 1789999000, hasWindow: false, residual: true }],
   lastRibbonRequestAt: 1790000000, lastAddonRequestAt: 1790000000, addonRequestCount: 8,
   recentAddonRequests: [{ at: 1790000000, method: 'GET', path: '/ribbon.xml', status: 200, ua: 'WPS' }],
   publishXml: { exists: true, hasMathCraftWps: true, hasLocalUrl: true },
@@ -51,12 +51,21 @@ await page.route('**/update/**', async (route) => {
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
   }
   if (path === '/update/check') {
-    st.message = '发现新版本 v1.5.4（当前 v1.5.3）';
+    st.message = '发现新版本 v1.5.5（当前 v1.5.4）';
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
   }
   return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
 });
 await page.route('**/diag', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(diag) }));
+await page.route('**/diag/kill-residual', async (route) => {
+  const req = route.request();
+  calls.push({ path: '/diag/kill-residual', method: req.method(), body: req.postData() ? JSON.parse(req.postData()) : {}, headers: req.headers() });
+  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+    ok: true, action: 'kill-residual', killed: [101], killedCount: 1, failed: [], failedCount: 0, skippedRecent: 0,
+    wpsProcessCount: 1, wpsVisibleCount: 1, wpsResidualCount: 0, addonState: 'loaded',
+    message: '已清理 1 个无窗口 WPS 残留进程；当前 WPS 进程 1 个（有窗口 1）',
+  }) });
+});
 await page.route('**/sys/uninstall', async (route) => {
   const req = route.request();
   calls.push({ path: '/sys/uninstall', method: req.method(), body: req.postData() ? JSON.parse(req.postData()) : {}, headers: req.headers() });
@@ -64,7 +73,7 @@ await page.route('**/sys/uninstall', async (route) => {
 });
 
 await page.goto(PAGE_URL);
-await page.waitForFunction('document.getElementById("upCur").textContent === "v1.5.3"', null, { timeout: 8000 });
+await page.waitForFunction('document.getElementById("upCur").textContent === "v1.5.4"', null, { timeout: 8000 });
 await page.waitForTimeout(400);
 const init = await page.evaluate(() => ({
   title: document.title,
@@ -81,10 +90,10 @@ const init = await page.evaluate(() => ({
   pathOk: document.getElementById('pathInstall').textContent.includes('MathCraft'),
   overflowX: document.documentElement.scrollWidth > window.innerWidth,
 }));
-if (init.title !== 'MathCraft 管理 · v1.5.3') fail('title wrong: ' + init.title);
-if (init.cur !== 'v1.5.3' || init.latest !== 'v1.5.4' || !init.head.includes('发现新版本')) fail('version/status wrong: ' + JSON.stringify(init));
+if (init.title !== 'MathCraft 管理 · v1.5.4') fail('title wrong: ' + init.title);
+if (init.cur !== 'v1.5.4' || init.latest !== 'v1.5.5' || !init.head.includes('发现新版本')) fail('version/status wrong: ' + JSON.stringify(init));
 if (!init.ac || init.ad || init.ai || !init.bl) fail('toggle defaults wrong');
-if (init.addon !== '已加载' || !init.addonDesc.includes('WPS 进程 2 个')) fail('diag badge wrong: ' + JSON.stringify(init));
+if (init.addon !== '已加载' || !init.addonDesc.includes('WPS 进程 2 个') || !init.addonDesc.includes('疑似残留 1')) fail('diag badge wrong: ' + JSON.stringify(init));
 if (!init.pathOk || init.overflowX) fail('path/overflow wrong: ' + JSON.stringify(init));
 console.log('1) 初始渲染：版本/开关/加载状态/路径 正确');
 await page.screenshot({ path: `${OUT}/manage_test_1_initial.png`, fullPage: true });
@@ -106,6 +115,24 @@ if (!dtxt.includes('加载状态：loaded') || !dtxt.includes('pid=100')) fail('
 if (await page.evaluate('document.getElementById("diagBody").hidden')) fail('diag body still hidden');
 console.log('3) 诊断展开：摘要含加载状态/进程/请求');
 await page.screenshot({ path: `${OUT}/manage_test_2_diag.png`, fullPage: true });
+
+// 3b) 清理残留：按钮可用 → 确认弹窗 → POST /diag/kill-residual + X-MathCraft-Action: confirm
+if (await page.evaluate('document.getElementById("btnKillResidual").disabled')) fail('有残留时清理按钮不应禁用');
+await page.click('#btnKillResidual');
+await page.waitForTimeout(250);
+if (await page.evaluate('document.getElementById("residualModal").hidden')) fail('清理残留弹窗未打开');
+const lead = await page.textContent('#residualLead');
+if (!lead.includes('1 个无窗口')) fail('清理弹窗计数不对: ' + lead);
+await page.screenshot({ path: `${OUT}/manage_test_2b_residual_modal.png` });
+await page.click('#residualConfirm');
+await page.waitForTimeout(700);
+const kc = calls.find((c) => c.path === '/diag/kill-residual');
+if (!kc || kc.method !== 'POST') fail('未 POST /diag/kill-residual');
+if (!kc.headers['x-mathcraft-action'] || kc.headers['x-mathcraft-action'] !== 'confirm') fail('清理残留缺少 X-MathCraft-Action 头: ' + JSON.stringify(kc.headers));
+if (!(await page.evaluate('document.getElementById("residualModal").hidden'))) fail('清理后弹窗未关闭');
+const toastTxt = await page.textContent('#toast');
+if (!toastTxt.includes('已清理 1 个')) fail('清理提示不对: ' + toastTxt);
+console.log('3b) 清理残留：确认弹窗 → POST /diag/kill-residual + X-MathCraft-Action: confirm，提示正确');
 
 // 4) 欢迎页弹窗
 await page.click('#btnWelcome');

@@ -12,12 +12,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
 pub const ADDON_TIMEOUT_SECS: i64 = 15;
 pub const RESIDUAL_GAP_SECS: i64 = 60;
+/// 无窗口且无可见 WPS 时，只有启动超过该秒数的 wps.exe 才允许被「清理残留」结束（避免杀掉正在启动的 WPS）
+pub const CLEANUP_MIN_AGE_SECS: i64 = 30;
 const NOTIFY_COOLDOWN_SECS: i64 = 300;
 const RECENT_MAX: usize = 30;
 
@@ -105,6 +107,22 @@ mod win {
         fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: Handle) -> i32;
         fn GetWindowTextLengthW(hwnd: Handle) -> i32;
+        fn TerminateProcess(h: Handle, code: u32) -> i32;
+    }
+
+    const PROCESS_TERMINATE: u32 = 0x0001;
+
+    /// 结束指定 pid 的进程（仅用于已判定的无窗口 wps.exe 残留；失败返回 false，不重试）
+    pub fn terminate_process(pid: u32) -> bool {
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if h == 0 {
+                return false;
+            }
+            let ok = TerminateProcess(h, 1);
+            CloseHandle(h);
+            ok != 0
+        }
     }
 
     unsafe extern "system" fn enum_windows_cb(hwnd: Handle, lparam: isize) -> i32 {
@@ -191,6 +209,9 @@ mod win {
     pub fn wps_processes() -> Vec<ProcInfo> {
         Vec::new()
     }
+    pub fn terminate_process(_pid: u32) -> bool {
+        false
+    }
 }
 
 pub fn wps_processes() -> Vec<ProcInfo> {
@@ -203,6 +224,101 @@ pub fn wps_process_count() -> usize {
 
 pub fn wps_running() -> bool {
     !wps_processes().is_empty()
+}
+
+/// 清理候选筛选（纯函数，便于单测）：
+/// - 有可见 WPS 时，只结束比最新可见实例早 >60s 的无窗口旧实例（正常的无窗口同级子进程不动）；
+/// - 无任何可见 WPS 时，只结束启动 >=30s 的无窗口实例，刚启动的计入 skipped_recent；
+/// - 有可见窗口的进程永不进入清理名单。
+pub fn cleanup_plan(procs: &[ProcInfo], now: i64) -> (Vec<u32>, usize) {
+    let visible_newest = procs
+        .iter()
+        .filter(|p| p.has_window)
+        .map(|p| p.started_at)
+        .max()
+        .unwrap_or(0);
+    let mut pids = Vec::new();
+    let mut skipped_recent = 0usize;
+    for p in procs {
+        if p.has_window || p.started_at <= 0 {
+            continue;
+        }
+        if visible_newest > 0 {
+            if visible_newest - p.started_at > RESIDUAL_GAP_SECS {
+                pids.push(p.pid);
+            }
+        } else if now - p.started_at >= CLEANUP_MIN_AGE_SECS {
+            pids.push(p.pid);
+        } else {
+            skipped_recent += 1;
+        }
+    }
+    (pids, skipped_recent)
+}
+
+/// 结束已确认的无窗口旧 wps.exe 残留进程（管理页「清理残留」按钮）。
+/// 只调用 Win32 TerminateProcess，不派生子进程（沙箱/受限环境也能用）。
+pub fn cleanup_residual_wps() -> Value {
+    let now = now_secs();
+    let procs = wps_processes();
+    let (pids, skipped_recent) = cleanup_plan(&procs, now);
+    let mut killed: Vec<u32> = Vec::new();
+    let mut failed: Vec<u32> = Vec::new();
+    for pid in pids {
+        if win::terminate_process(pid) {
+            killed.push(pid);
+        } else {
+            failed.push(pid);
+        }
+    }
+    if !killed.is_empty() {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let after = wps_processes();
+    let now2 = now_secs();
+    let svc = SVC_START.load(Ordering::SeqCst);
+    let last_ribbon = LAST_RIBBON.load(Ordering::SeqCst);
+    let ev = evaluate(&after, now2, last_ribbon, svc);
+    let message = if killed.is_empty() && failed.is_empty() {
+        if skipped_recent > 0 {
+            format!(
+                "有 {} 个无窗口 WPS 进程启动不足 {} 秒，暂未清理；如确实没有打开的 WPS，请稍等片刻再点「清理残留」",
+                skipped_recent, CLEANUP_MIN_AGE_SECS
+            )
+        } else {
+            "没有需要清理的 WPS 残留进程（只清理无窗口的旧 wps.exe，不会关闭有窗口的 WPS）".to_string()
+        }
+    } else {
+        let mut m = format!("已清理 {} 个无窗口 WPS 残留进程", killed.len());
+        if !failed.is_empty() {
+            m.push_str(&format!("，{} 个结束失败（可能已退出）", failed.len()));
+        }
+        if skipped_recent > 0 {
+            m.push_str(&format!("；跳过 {} 个启动不足 {} 秒的无窗口进程", skipped_recent, CLEANUP_MIN_AGE_SECS));
+        }
+        m.push_str(&format!("；当前 WPS 进程 {} 个（有窗口 {}）", after.len(), ev.visible));
+        m
+    };
+    if !killed.is_empty() || !failed.is_empty() {
+        log_diag_line(&format!(
+            "清理残留 WPS 进程：结束 {:?}，失败 {:?}，跳过刚启动 {} 个，剩余 {} 个（有窗口 {}）",
+            killed, failed, skipped_recent, after.len(), ev.visible
+        ));
+    }
+    json!({
+        "ok": true,
+        "action": "kill-residual",
+        "killed": killed,
+        "killedCount": killed.len(),
+        "failed": failed,
+        "failedCount": failed.len(),
+        "skippedRecent": skipped_recent,
+        "wpsProcessCount": after.len(),
+        "wpsVisibleCount": ev.visible,
+        "wpsResidualCount": ev.residual,
+        "addonState": ev.state,
+        "message": message,
+    })
 }
 
 /// 加载/未加载判定（纯函数，便于单测）。
@@ -235,7 +351,7 @@ pub fn evaluate(procs: &[ProcInfo], now: i64, last_ribbon: i64, svc_start: i64) 
     let residual = residual_count(procs);
     let residual_hint = if residual > 0 {
         format!(
-            "检测到 {} 个无窗口的旧 WPS 残留进程。若重开文档后没有 MathCraft 选项卡，请完全退出所有 WPS 进程（任务管理器确认无 wps.exe）后重新打开。",
+            "检测到 {} 个无窗口的旧 WPS 残留进程。若重开文档后没有 MathCraft 选项卡，可在管理界面「加载与诊断」点「清理残留」，或完全退出所有 WPS 进程（任务管理器确认无 wps.exe）后重新打开。",
             residual
         )
     } else {
@@ -257,7 +373,7 @@ pub fn evaluate(procs: &[ProcInfo], now: i64, last_ribbon: i64, svc_start: i64) 
             visible: 0,
             residual: procs.len(),
             hint: format!(
-                "检测到 {} 个无窗口的 WPS 残留进程；如 MathCraft 选项卡未出现，请完全退出所有 WPS 进程后重新打开文档。",
+                "检测到 {} 个无窗口的 WPS 残留进程；如 MathCraft 选项卡未出现，可在管理界面「加载与诊断」点「清理残留」，或完全退出所有 WPS 进程后重新打开文档。",
                 procs.len()
             ),
         };
@@ -308,7 +424,7 @@ pub fn evaluate(procs: &[ProcInfo], now: i64, last_ribbon: i64, svc_start: i64) 
         visible,
         residual,
         hint: format!(
-            "MathCraft 选项卡可能未加载：WPS 已运行 {} 秒，但本地服务未收到 ribbon.xml 请求{}。请先保存文档，再完全退出所有 WPS 进程（任务管理器确认无 wps.exe）后重新打开文档。",
+            "MathCraft 选项卡可能未加载：WPS 已运行 {} 秒，但本地服务未收到 ribbon.xml 请求{}。请先保存文档，再完全退出所有 WPS 进程（任务管理器确认无 wps.exe）后重新打开文档；如存在残留，可在管理界面「加载与诊断」点「清理残留」。",
             elapsed.max(0),
             extra
         ),
@@ -684,5 +800,33 @@ mod tests {
         let ev = evaluate(&procs, 2000, 0, 0);
         assert_eq!(ev.state, "no-window");
         assert!(ev.hint.contains("残留"));
+        assert!(ev.hint.contains("清理残留"));
+    }
+
+    #[test]
+    fn cleanup_plan_no_visible_kills_old_skips_recent() {
+        // 无可见 WPS：老的无窗口进程清理，刚启动的跳过，绝不误杀启动中的 WPS
+        let procs = vec![p(11, 100, false), p(12, 190, false), p(13, 1000, true)];
+        let (pids, skipped) = cleanup_plan(&procs, 200);
+        assert_eq!(pids, vec![11, 12]);
+        assert_eq!(skipped, 0);
+        let procs2 = vec![p(21, 100, false), p(22, 195, false)];
+        let (pids2, skipped2) = cleanup_plan(&procs2, 200);
+        assert_eq!(pids2, vec![21]);
+        assert_eq!(skipped2, 1);
+    }
+
+    #[test]
+    fn cleanup_plan_with_visible_only_old_residuals() {
+        // 有可见 WPS：同级无窗口子进程（同时启动）不动；只清比最新可见实例早 60s 以上的旧残留
+        let procs = vec![
+            p(31, 1000, true),
+            p(32, 1001, false),
+            p(33, 900, false),
+            p(34, 500, true),
+        ];
+        let (pids, skipped) = cleanup_plan(&procs, 2000);
+        assert_eq!(pids, vec![33]);
+        assert_eq!(skipped, 0);
     }
 }

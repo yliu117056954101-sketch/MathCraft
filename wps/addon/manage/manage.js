@@ -237,6 +237,7 @@
       $("addonBadge").className = "badge err";
       $("addonHint").hidden = true;
       $("diagText").textContent = "读取诊断信息失败（本地服务不可用）";
+      if ($("btnKillResidual")) $("btnKillResidual").disabled = true;
       return;
     }
     const [label, cls] = addonLabel(d.addonState);
@@ -263,6 +264,14 @@
       $("uninstallDir").textContent = d.baseDir;
     }
     $("diagText").textContent = buildDiagText(d);
+    const kb = $("btnKillResidual");
+    if (kb) {
+      const res = d.wpsResidualCount || 0;
+      kb.disabled = res <= 0;
+      kb.title = res > 0
+        ? "结束 " + res + " 个无窗口的 WPS 残留进程（不会关闭有窗口的 WPS）"
+        : "没有检测到无窗口的残留进程";
+    }
   }
 
   async function refreshDiag() {
@@ -317,6 +326,47 @@
   }
 
   function initUninstall() {
+    $("btnKillResidual").addEventListener("click", () => {
+      const d = state.diag || {};
+      const n = d.wpsResidualCount || 0;
+      if (!n) {
+        toast("没有检测到无窗口的 WPS 残留进程");
+        return;
+      }
+      $("residualLead").textContent = "检测到 " + n + " 个无窗口的旧 wps.exe 残留进程（当前有窗口的 WPS " +
+        (d.wpsVisibleCount || 0) + " 个；有窗口的不会被关闭）。";
+      openModal("residualModal");
+    });
+    $("residualClose").addEventListener("click", () => closeModal("residualModal"));
+    $("residualCancel").addEventListener("click", () => closeModal("residualModal"));
+    $("residualModal").addEventListener("click", (e) => {
+      if (e.target === $("residualModal")) closeModal("residualModal");
+    });
+    $("residualConfirm").addEventListener("click", async () => {
+      const btn = $("residualConfirm");
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = "清理中…";
+      try {
+        const r = await fetch("/diag/kill-residual", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-MathCraft-Action": "confirm" },
+          body: "{}",
+          cache: "no-store",
+        });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const resp = await r.json();
+        closeModal("residualModal");
+        toast((resp && resp.message) || "已清理残留进程");
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await Promise.all([refreshStatus(true), refreshDiag()]);
+      } catch (e) {
+        toast("清理失败：" + (e && e.message ? e.message : e));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "确认清理";
+      }
+    });
     $("btnUninstall").addEventListener("click", () => openModal("uninstallModal"));
     $("uninstallClose").addEventListener("click", () => closeModal("uninstallModal"));
     $("uninstallCancel").addEventListener("click", () => closeModal("uninstallModal"));
@@ -405,6 +455,7 @@
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         closeModal("welcomeModal");
+        closeModal("residualModal");
         closeModal("uninstallModal");
       }
     });

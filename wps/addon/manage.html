@@ -14,11 +14,11 @@
       <div class="hero-main">
         <div class="hero-title">
           <h1>MathCraft</h1>
-          <span class="ver-pill" id="heroVer">版本 1.5.3</span>
+          <span class="ver-pill" id="heroVer">版本 1.5.4</span>
         </div>
         <div class="hero-sub">LaTeX 公式编辑器 · WPS 文字加载项</div>
         <div class="hero-meta">
-          <span>版本 <b id="metaVer">1.5.3</b> · Windows 64 位</span>
+          <span>版本 <b id="metaVer">1.5.4</b> · Windows 64 位</span>
           <span>个人自用免费软件，不提供任何担保。</span>
           <a href="https://github.com/yliu117056954101-sketch/MathCraft" target="_blank" rel="noreferrer">源代码</a>
           <a href="https://github.com/yliu117056954101-sketch/MathCraft/releases/latest" target="_blank" rel="noreferrer">更新日志</a>
@@ -150,7 +150,10 @@
           <div class="row-desc" id="addonDesc">WPS 是否已拉取 ribbon.xml、是否有无窗口残留进程</div>
           <div class="hint" id="addonHint" hidden></div>
         </div>
-        <div class="row-side"><button class="btn" id="btnDiagRefresh" type="button">刷新</button></div>
+        <div class="row-side">
+          <button class="btn btn-danger" id="btnKillResidual" type="button" title="只结束没有窗口的旧 wps.exe 残留进程，不会关闭有窗口的 WPS">清理残留</button>
+          <button class="btn" id="btnDiagRefresh" type="button">刷新</button>
+        </div>
       </div>
       <div class="row">
         <span class="row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12a7 7 0 0 1 14 0M5 12v5m14-5v5M3 14h4v5H3zM17 14h4v5h-4z"/></svg></span>
@@ -228,10 +231,29 @@
           <li><b>编辑已有公式</b><br>在文档里<b>单击</b>公式图片（双击无效）→ 源码回填 → 修改后点「确定」原地替换；点正文空白即复位为新公式。</li>
           <li><b>调整字号与基线</b><br>新建公式默认跟随光标处文字字号；点 A−/A+ 转手动、点「跟随」恢复。行内公式会自动与正文基线对齐；异常环境可在管理界面关闭「行内公式基线对齐」。</li>
           <li><b>快捷入口</b><br>桌面「MathCraft」快捷方式与系统托盘图标可随时打开本管理界面；「打开公式编辑器」是独立预览小窗（不连接 WPS 文档）。</li>
-          <li><b>遇到问题</b><br>先在本页「查看诊断 / 导出诊断包」，或运行 <code>mathcraft-cli doctor</code>；WPS 里没有 MathCraft 选项卡时，多为残留 wps.exe，完全退出所有 WPS 进程后重开即可。</li>
+          <li><b>遇到问题</b><br>先在本页「查看诊断 / 导出诊断包」，或运行 <code>mathcraft-cli doctor</code>；WPS 里没有 MathCraft 选项卡时，多为残留 wps.exe：可在本页「加载与诊断」点「清理残留」，或完全退出所有 WPS 进程后重开。</li>
         </ol>
       </div>
       <div class="modal-foot"><button class="btn btn-accent" id="welcomeOk" type="button">知道了</button></div>
+    </div>
+  </div>
+
+  <!-- 清理残留进程确认弹窗 -->
+  <div class="modal-mask" id="residualModal" hidden>
+    <div class="modal" role="dialog" aria-label="清理 WPS 残留进程">
+      <div class="modal-head">
+        <span>清理 WPS 残留进程？</span>
+        <button class="modal-x" id="residualClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="residualLead">检测到无窗口的旧 wps.exe 残留进程。</p>
+        <p>只结束<b>没有可见窗口</b>且已启动较久的 wps.exe（避免杀掉正在启动的 WPS）；<b>不会关闭任何有窗口的 WPS</b>，也不会删除文档。</p>
+        <p class="muted">如果 WPS 里还有未保存的文档，请先保存并退出 WPS；清理后重新打开文档，MathCraft 选项卡通常会恢复。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="residualCancel" type="button">取消</button>
+        <button class="btn btn-danger-solid" id="residualConfirm" type="button">确认清理</button>
+      </div>
     </div>
   </div>
 

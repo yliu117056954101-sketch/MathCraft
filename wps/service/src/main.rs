@@ -438,6 +438,8 @@ fn handle(mut stream: TcpStream, addon_dir: PathBuf, tmp_dir: PathBuf, host_defa
         }
         ("POST", "/sys/uninstall") => {
             // 管理页「卸载」：要求自定义头，避免跨站简单请求误触
+            // 先把请求体读掉，避免 403 早退时内核因未读 body 发 RST（客户端看到 connection reset）
+            let _ = read_body(&mut stream, &buf, body_start, content_len);
             let ok_header = header_value(&head, "x-mathcraft-action")
                 .map(|v| v.eq_ignore_ascii_case("confirm"))
                 .unwrap_or(false);
@@ -469,6 +471,20 @@ fn handle(mut stream: TcpStream, addon_dir: PathBuf, tmp_dir: PathBuf, host_defa
                     send(&mut stream, status_for(404), "application/json; charset=utf-8", js.as_bytes());
                 }
             }
+            return;
+        }
+        ("POST", "/diag/kill-residual") => {
+            // 管理页「清理残留」：要求自定义头，且只结束无窗口的旧 wps.exe（见 diag::cleanup_plan）
+            let _ = read_body(&mut stream, &buf, body_start, content_len);
+            let ok_header = header_value(&head, "x-mathcraft-action")
+                .map(|v| v.eq_ignore_ascii_case("confirm"))
+                .unwrap_or(false);
+            if !ok_header {
+                send(&mut stream, "403 Forbidden", "application/json; charset=utf-8", b"{\"ok\":false,\"error\":\"missing X-MathCraft-Action: confirm\"}");
+                return;
+            }
+            let body = diag::cleanup_residual_wps().to_string();
+            send(&mut stream, status_for(200), "application/json; charset=utf-8", body.as_bytes());
             return;
         }
         ("POST", "/upload-png") => {
