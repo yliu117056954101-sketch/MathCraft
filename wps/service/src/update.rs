@@ -616,22 +616,8 @@ fn do_download(base: &Path) -> Result<(), String> {
     res
 }
 
-#[cfg(windows)]
 fn wps_running() -> bool {
-    let mut cmd = Command::new("tasklist");
-    cmd.args(["/FI", "IMAGENAME eq wps.exe", "/NH"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
-    match cmd.output() {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("wps.exe"),
-        Err(_) => false,
-    }
-}
-#[cfg(not(windows))]
-fn wps_running() -> bool {
-    false
+    crate::diag::wps_running()
 }
 
 fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
@@ -668,9 +654,13 @@ fn do_install(base: &Path) -> Result<(), String> {
     if wps_running() {
         cfg.pending_install = true;
         cfg.save(base);
+        let n = crate::diag::wps_process_count();
         set_status(
             "idle",
-            "已计划更新：请先保存文档并完全退出 WPS，退出后会自动完成更新",
+            &format!(
+                "已计划更新：当前检测到 {} 个 WPS 进程；请先保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后会自动完成更新",
+                n
+            ),
         );
         return Ok(());
     }
@@ -719,7 +709,7 @@ fn status_json() -> String {
     } else {
         String::new()
     };
-    json!({
+    let mut out = json!({
         "ok": true,
         "current": CURRENT,
         "latest": latest,
@@ -740,8 +730,14 @@ fn status_json() -> String {
             "baselineAlign": cfg.baseline_align,
             "skipVersion": cfg.skip_version,
         },
-    })
-    .to_string()
+    });
+    // 加载诊断字段（1.4.5 起）：WPS 进程数/请求时间/未加载提示，供更新面板与 CLI 使用
+    if let (Some(obj), Some(extra)) = (out.as_object_mut(), crate::diag::status_fields().as_object()) {
+        for (k, v) in extra {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    out.to_string()
 }
 
 fn parse_bool(v: &Value, key: &str, dst: &mut bool) {

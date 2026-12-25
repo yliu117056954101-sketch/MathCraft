@@ -1037,7 +1037,7 @@
   }
 
   // ---------- 自动更新（本地服务 /update/*） ----------
-  const UP = { busy: false, pollTimer: null, refreshTimer: null, data: null, panelOpen: false };
+  const UP = { busy: false, pollTimer: null, refreshTimer: null, data: null, panelOpen: false, diagText: "" };
 
   async function upApi(path, method, body) {
     const opt = { method: method || "GET", cache: "no-store" };
@@ -1079,8 +1079,14 @@
     $("upUnskip").disabled = dis;
     const dot = $("upDot");
     if (dot) dot.hidden = !((d.hasUpdate && !d.skipped) || working || d.pendingInstall);
+    const addonBox = $("upAddon");
+    if (addonBox) {
+      const hint = typeof d.addonLoadedHint === "string" ? d.addonLoadedHint.trim() : "";
+      addonBox.textContent = hint;
+      addonBox.hidden = !hint;
+    }
     const tip = $("upTip");
-    if (d.pendingInstall) tip.textContent = "已计划更新：请保存文档并完全退出 WPS，退出后自动安装；重开 WPS 即为新版本。";
+    if (d.pendingInstall) tip.textContent = "已计划更新：请保存文档并完全退出 WPS（任务管理器确认无 wps.exe），退出后自动安装；重开 WPS 即为新版本。";
     else if (d.status === "installing") tip.textContent = "正在安装更新，请稍候；完成后重新打开 WPS。";
     else if (d.downloaded && d.hasUpdate) tip.textContent = "更新包已下载并校验。点「立即更新」：若 WPS 正在运行会先记下计划，退出 WPS 后自动安装。";
     else if (d.wpsRunning && d.hasUpdate) tip.textContent = "WPS 正在运行：安装更新需先保存文档并完全退出 WPS（不会强制关闭 WPS）。";
@@ -1172,9 +1178,97 @@
     });
   }
 
+  function upFmtTime(ts) {
+    if (!ts) return "—";
+    try {
+      return new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false });
+    } catch (e) {
+      return String(ts);
+    }
+  }
+
+  function buildDiagText(d) {
+    if (!d) return "没有诊断数据";
+    const L = [];
+    L.push("MathCraft 诊断（v" + (d.version || "?") + "）");
+    L.push("加载状态：" + (d.addonState || "?") + (d.addonLoaded ? "（已加载）" : ""));
+    if (d.addonLoadedHint) L.push("提示：" + d.addonLoadedHint);
+    const procs = Array.isArray(d.wpsProcesses) ? d.wpsProcesses : [];
+    L.push("WPS 进程：" + (d.wpsProcessCount != null ? d.wpsProcessCount : procs.length) +
+      " 个（有窗口 " + (d.wpsVisibleCount != null ? d.wpsVisibleCount : "?") +
+      "，疑似残留 " + (d.wpsResidualCount != null ? d.wpsResidualCount : "?") + "）");
+    for (const p of procs.slice(0, 8)) {
+      L.push("  pid=" + p.pid + " 启动 " + upFmtTime(p.startedAt) +
+        (p.hasWindow ? " 有窗口" : (p.residual ? " 无窗口(疑似残留)" : " 无窗口")));
+    }
+    L.push("最近 ribbon.xml 请求：" + (d.lastRibbonRequestAt ? upFmtTime(d.lastRibbonRequestAt) : "从未收到"));
+    L.push("最近 addon 请求：" + (d.lastAddonRequestAt ? upFmtTime(d.lastAddonRequestAt) : "从未收到") +
+      "；累计 " + (d.addonRequestCount != null ? d.addonRequestCount : "?") + " 次");
+    if (Array.isArray(d.recentAddonRequests) && d.recentAddonRequests.length) {
+      L.push("最近请求：");
+      for (const r of d.recentAddonRequests.slice(-5)) {
+        L.push("  " + upFmtTime(r.at) + " " + r.method + " " + r.path + " → " + r.status);
+      }
+    }
+    if (d.publishXml) {
+      L.push("publish.xml：" + (d.publishXml.exists ? "存在" : "缺失") +
+        "，MathCraftWps=" + !!d.publishXml.hasMathCraftWps +
+        "，本地地址=" + !!d.publishXml.hasLocalUrl);
+    }
+    if (d.authAddin) {
+      const mc = Array.isArray(d.authAddin.mathcraft) ? d.authAddin.mathcraft : [];
+      L.push("authaddin.json：" + (d.authAddin.exists ? "存在" : "缺失") +
+        (mc.length ? "；MathCraftWps " + mc.map((x) => "enable=" + x.enable + " isload=" + x.isload).join(" / ") : "；暂无 MathCraftWps 记录"));
+    }
+    L.push("服务目录：" + (d.baseDir || "?"));
+    return L.join("\n");
+  }
+
+  function bindDiag() {
+    const btn = $("upDiagBtn");
+    if (!btn) return;
+    btn.addEventListener("click", async () => {
+      btn.blur();
+      try {
+        const d = await upApi("/diag");
+        UP.diagText = buildDiagText(d);
+        $("upDiagText").textContent = UP.diagText;
+        $("upDiag").hidden = false;
+      } catch (e) {
+        toast("获取诊断信息失败：" + (e && e.message ? e.message : e));
+      }
+    });
+    const copy = $("upDiagCopy");
+    if (copy) copy.addEventListener("click", async () => {
+      copy.blur();
+      const txt = UP.diagText || "";
+      if (!txt) return;
+      let ok = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(txt);
+          ok = true;
+        }
+      } catch (e) {}
+      if (!ok) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = txt;
+          ta.style.cssText = "position:fixed;left:-9999px;top:0";
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+        } catch (e) {}
+      }
+      toast(ok ? "已复制诊断信息" : "复制失败，请手动选中文本复制");
+    });
+  }
+
   async function initUpdate() {
     bindUpdate();
     await upRefresh(false);
+    bindDiag();
     if (!UP.pollTimer) {
       UP.pollTimer = setInterval(() => {
         if (!UP.busy) upRefresh(false);

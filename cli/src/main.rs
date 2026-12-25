@@ -9,6 +9,8 @@
 //!   render  --latex TEX --out FILE.png [--size 12] [--display]
 //!   update  [--check | --download | --install] [--auto-check on|off] [--auto-download on|off]
 //!           [--auto-install on|off] [--skip VER | --clear-skip]
+//!   doctor  [--zip [FILE]]     加载项/服务诊断（结论 + 可附诊断包 zip）
+//!   pane    [--dry-run]        不依赖功能区：用默认浏览器打开独立公式编辑器（预览/排版）
 //!
 //! 写入的公式带 alt=`formula:v1:<base64 JSON>`（latex/fontSize/display）与行内基线 `w:position`，
 //! 与 MathCraft 编辑器完全互通（稍后在 WPS 里单击公式仍可载入编辑）。
@@ -17,13 +19,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.4.4";
+const VERSION: &str = "1.4.5";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -58,12 +61,18 @@ fn run(args: &[String]) -> i32 {
         "list" | "formulas" => cmd_list(&a),
         "update" => cmd_update(&a),
         "fix-baseline" => cmd_fix_baseline(&a),
+        "doctor" => cmd_doctor(&a),
+        "pane" => cmd_pane(&a),
         _ => Err(format!(
-            "未知命令：{}（可用：list / insert / replace / render / fix-baseline / update）",
+            "未知命令：{}（可用：list / insert / replace / render / fix-baseline / update / doctor / pane）",
             cmd
         )),
     };
     match r {
+        Ok(Value::String(s)) => {
+            println!("{}", s);
+            0
+        }
         Ok(v) => {
             println!("{}", v);
             0
@@ -90,6 +99,8 @@ fn print_help() {
   mathcraft-cli update  [--check | --download | --install]
                         [--auto-check on|off] [--auto-download on|off] [--auto-install on|off]
                         [--skip VER | --clear-skip]
+  mathcraft-cli doctor  [--zip [FILE]]   加载项/服务诊断（人话结论；--zip 同时导出诊断包）
+  mathcraft-cli pane    [--dry-run]      独立预览：不依赖 ribbon，用默认浏览器打开公式编辑器
 
 更新（调用本机 MathCraft 服务 http://127.0.0.1:8799 的 /update/* 接口，无需打开 WPS）：
   · update                查看当前版本、最新版本、下载/安装状态与更新设置
@@ -99,6 +110,13 @@ fn print_help() {
                           未开 WPS 则立即静默覆盖安装并重启服务）
   · update --auto-check on|off --auto-download on|off --auto-install on|off
   · update --skip 1.4.1 / --clear-skip    跳过 / 恢复某版本
+
+诊断与兜底（WPS 里 MathCraft 选项卡偶发不显示时）：
+  · doctor                 检查 8799 服务、WPS 进程数与启动时间（识别无窗口残留）、最近一次
+                           ribbon.xml/addon 请求、publish.xml/authaddin.json、日志尾，给出人话结论
+  · doctor --zip [FILE]    同时导出诊断包 zip（summary.txt / diag.json / service.log / 配置 / tasklist）
+                           不给 FILE 时写到当前目录 MathCraft-diag-<时间>.zip
+  · pane                   用默认浏览器打开独立编辑器（离线预览/排版；不经功能区，也不能直接写回 WPS 文档）
 
 说明：
   · 默认行内公式，插到目标位置；--display 会新建一个居中段落放行间公式。
@@ -1062,15 +1080,18 @@ fn body_insert_pos_for_new_paragraph(xml: &str) -> usize {
 // ---------------- update（调用本地服务 /update/*） ----------------
 
 fn service_http(method: &str, path: &str, body: &str) -> Result<String, String> {
+    service_http_timeout(method, path, body, 200)
+}
+
+fn service_http_timeout(method: &str, path: &str, body: &str, read_secs: u64) -> Result<String, String> {
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    use std::time::Duration;
     let mut s = TcpStream::connect_timeout(
         &"127.0.0.1:8799".parse().map_err(|_| "地址解析失败".to_string())?,
         Duration::from_millis(1500),
     )
     .map_err(|_| "连不上 MathCraft 本地服务（127.0.0.1:8799）；请确认已安装并启动 MathCraft（或运行 mathcraft-service.exe）".to_string())?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(200)));
+    let _ = s.set_read_timeout(Some(Duration::from_secs(read_secs)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
     let req = format!(
         "{} {} HTTP/1.0\r\nHost: 127.0.0.1:8799\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1124,6 +1145,483 @@ fn cmd_update(a: &Args) -> Result<Value, String> {
     };
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("解析更新状态失败：{}（{}）", e, text.chars().take(160).collect::<String>()))?;
     Ok(v)
+}
+
+
+// ---------------- doctor（加载项/服务诊断） ----------------
+
+fn cli_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
+}
+
+#[cfg(windows)]
+fn local_offset_secs() -> i64 {
+    #[repr(C)]
+    struct SystemTimeW {
+        y: u16,
+        mo: u16,
+        dow: u16,
+        d: u16,
+        h: u16,
+        mi: u16,
+        s: u16,
+        ms: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(st: *mut SystemTimeW);
+    }
+    unsafe {
+        let mut st = SystemTimeW { y: 0, mo: 0, dow: 0, d: 0, h: 0, mi: 0, s: 0, ms: 0 };
+        GetLocalTime(&mut st);
+        let days = days_from_civil(st.y as i64, st.mo as i64, st.d as i64);
+        let local = days * 86400 + st.h as i64 * 3600 + st.mi as i64 * 60 + st.s as i64;
+        let utc = cli_now();
+        let off = local - utc;
+        // 时区偏移为 15 分钟整数倍，取整消除秒级误差
+        ((off + 450) / 900) * 900
+    }
+}
+#[cfg(not(windows))]
+fn local_offset_secs() -> i64 {
+    0
+}
+
+fn fmt_ts(ts: i64) -> String {
+    if ts <= 0 {
+        return "—".to_string();
+    }
+    let local = ts + local_offset_secs();
+    let days = local.div_euclid(86400);
+    let secs = local.rem_euclid(86400);
+    let (y, mo, d) = civil_from_days(days);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        y,
+        mo,
+        d,
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
+fn fmt_ts_hms(ts: i64) -> String {
+    if ts <= 0 {
+        return "—".to_string();
+    }
+    let s = fmt_ts(ts);
+    s.rsplit(' ').next().unwrap_or(&s).to_string()
+}
+
+fn now_compact() -> String {
+    let local = cli_now() + local_offset_secs();
+    let days = local.div_euclid(86400);
+    let secs = local.rem_euclid(86400);
+    let (y, mo, d) = civil_from_days(days);
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        y,
+        mo,
+        d,
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
+fn jsaddons_dir() -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
+        .join("kingsoft")
+        .join("wps")
+        .join("jsaddons")
+}
+
+fn tasklist_wps() -> String {
+    let mut cmd = std::process::Command::new("tasklist");
+    cmd.args(["/FI", "IMAGENAME eq wps.exe", "/FO", "CSV", "/NH"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    match cmd.output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+        Err(e) => format!("tasklist 执行失败：{}", e),
+    }
+}
+
+fn write_diag_zip(out: &Path, summary: &str, diag_raw: &str, base_dir: &Path) -> Result<(), String> {
+    let f = fs::File::create(out).map_err(|e| format!("创建 {} 失败：{}", out.display(), e))?;
+    let mut zw = zip::ZipWriter::new(f);
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut put = |name: &str, data: &[u8]| -> Result<(), String> {
+        zw.start_file(name, opts).map_err(|e| format!("写 zip 条目 {} 失败：{}", name, e))?;
+        zw.write_all(data).map_err(|e| format!("写 zip 条目 {} 失败：{}", name, e))
+    };
+    put("summary.txt", summary.as_bytes())?;
+    put("diag.json", diag_raw.as_bytes())?;
+    for (file_name, entry) in [("service.log", "service.log"), ("update.json", "update.json")] {
+        let p = base_dir.join(file_name);
+        if let Ok(b) = fs::read(&p) {
+            put(entry, &b)?;
+        }
+    }
+    let js = jsaddons_dir();
+    for (file_name, entry) in [("publish.xml", "publish.xml"), ("authaddin.json", "authaddin.json")] {
+        let p = js.join(file_name);
+        if let Ok(b) = fs::read(&p) {
+            put(entry, &b)?;
+        }
+    }
+    let tl = tasklist_wps();
+    put("wps_tasklist.txt", tl.as_bytes())?;
+    let meta = json!({
+        "cliVersion": VERSION,
+        "generatedAt": cli_now(),
+        "generatedAtText": fmt_ts(cli_now()),
+        "serviceBaseDir": base_dir.display().to_string(),
+        "jsaddonsDir": js.display().to_string(),
+    });
+    put("meta.json", meta.to_string().as_bytes())?;
+    zw.finish().map_err(|e| format!("收尾 zip 失败：{}", e))?;
+    Ok(())
+}
+
+fn cmd_doctor(a: &Args) -> Result<Value, String> {
+    let diag_raw_res = service_http_timeout("GET", "/diag", "", 4);
+    let diag: Option<Value> = diag_raw_res
+        .as_ref()
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(t).ok());
+    let mut lines: Vec<String> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+    let mut conclusion = String::new();
+
+    lines.push(format!("MathCraft 诊断报告  （mathcraft-cli {}，{}）", VERSION, fmt_ts(cli_now())));
+
+    // 1) 本地服务与 /diag
+    let base_dir = diag
+        .as_ref()
+        .and_then(|d| d.get("baseDir").and_then(|v| v.as_str()))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("MathCraft"));
+    let svc_ok = diag.is_some();
+    if let Some(d) = &diag {
+        lines.push(format!(
+            "【服务】127.0.0.1:8799 运行中（服务版本 {}，启动于 {}，目录 {}）",
+            d.get("version").and_then(|v| v.as_str()).unwrap_or("?"),
+            fmt_ts(d.get("serviceStartedAt").and_then(|v| v.as_i64()).unwrap_or(0)),
+            base_dir.display()
+        ));
+    } else {
+        let health = service_http_timeout("GET", "/health", "", 2);
+        if health.is_ok() {
+            lines.push("【服务】127.0.0.1:8799 有响应（/health ok），但不支持 /diag：这是旧版服务".to_string());
+            problems.push("服务为旧版（不支持 /diag）".to_string());
+            conclusion = "⚠ 本地服务是旧版（不支持 /diag 诊断）：请重新运行 MathCraft 安装包覆盖安装（不会丢配置与文档）。".to_string();
+        } else {
+            lines.push("【服务】❌ 127.0.0.1:8799 连不上（/health 与 /diag 均失败）".to_string());
+            problems.push("本地服务未运行".to_string());
+            conclusion = "❌ 本地服务未运行：请先运行 %LOCALAPPDATA%\\MathCraft\\mathcraft-service.exe（或重新运行安装包），再重试。".to_string();
+        }
+    }
+
+    // 2) WPS 进程
+    if let Some(d) = &diag {
+        let procs = d.get("wpsProcesses").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let cnt = procs.len();
+        let vis = d.get("wpsVisibleCount").and_then(|v| v.as_i64()).unwrap_or(0);
+        let res = d.get("wpsResidualCount").and_then(|v| v.as_i64()).unwrap_or(0);
+        lines.push(format!("【WPS 进程】{} 个（有窗口 {} 个，疑似无窗口残留 {} 个）", cnt, vis, res));
+        for p in procs.iter() {
+            let pid = p.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
+            let st = p.get("startedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+            let hw = p.get("hasWindow").and_then(|v| v.as_bool()).unwrap_or(false);
+            let residual = p.get("residual").and_then(|v| v.as_bool()).unwrap_or(false);
+            lines.push(format!(
+                "    pid={} 启动于 {}（{} 前）{}",
+                pid,
+                fmt_ts_hms(st),
+                fmt_age(cli_now().saturating_sub(st)),
+                if hw {
+                    "有可见窗口".to_string()
+                } else if residual {
+                    "无窗口（疑似残留）".to_string()
+                } else {
+                    "无窗口".to_string()
+                }
+            ));
+        }
+    } else {
+        let tl = tasklist_wps();
+        let n = tl.lines().filter(|l| l.to_ascii_lowercase().contains("wps.exe")).count();
+        lines.push(format!("【WPS 进程】tasklist 检测到 {} 个 wps.exe（服务不可用，无法读取启动时间/窗口）", n));
+    }
+
+    // 3) 加载项请求与判定
+    if let Some(d) = &diag {
+        let last_r = d.get("lastRibbonRequestAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        let last_a = d.get("lastAddonRequestAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        let nreq = d.get("addonRequestCount").and_then(|v| v.as_u64()).unwrap_or(0);
+        let state = d.get("addonState").and_then(|v| v.as_str()).unwrap_or("?");
+        let hint = d.get("addonLoadedHint").and_then(|v| v.as_str()).unwrap_or("");
+        lines.push(format!(
+            "【加载项请求】最近 ribbon.xml 请求：{}；最近 addon 资源请求：{}；共 {} 次；状态 {}",
+            if last_r > 0 { fmt_ts(last_r) } else { "从未收到".to_string() },
+            if last_a > 0 { fmt_ts(last_a) } else { "从未收到".to_string() },
+            nreq,
+            state
+        ));
+        if let Some(reqs) = d.get("recentAddonRequests").and_then(|v| v.as_array()) {
+            for r in reqs.iter().rev().take(5).rev() {
+                lines.push(format!(
+                    "    {} {} {} → {}  ua={}",
+                    fmt_ts_hms(r.get("at").and_then(|v| v.as_i64()).unwrap_or(0)),
+                    r.get("method").and_then(|v| v.as_str()).unwrap_or("GET"),
+                    r.get("path").and_then(|v| v.as_str()).unwrap_or("?"),
+                    r.get("status").and_then(|v| v.as_u64()).unwrap_or(0),
+                    r.get("ua").and_then(|v| v.as_str()).unwrap_or("-")
+                ));
+            }
+        }
+        if !hint.is_empty() {
+            lines.push(format!("【加载提示】{}", hint));
+        }
+        let svc_ver = d.get("version").and_then(|v| v.as_str()).unwrap_or("");
+        if !svc_ver.is_empty() && svc_ver != VERSION {
+            lines.push(format!("【版本】注意：服务版本 {} 与 CLI 版本 {} 不一致（可能刚更新一半，重装安装包可对齐）", svc_ver, VERSION));
+        }
+        // 结论（服务可用时）
+        if problems.is_empty() {
+            conclusion = match state {
+                "loaded" => {
+                    if hint.is_empty() {
+                        format!(
+                            "✅ 加载项已加载（最近 ribbon.xml 请求于 {}；WPS 进程 {} 个）。",
+                            fmt_ts_hms(last_r),
+                            d.get("wpsProcessCount").and_then(|v| v.as_i64()).unwrap_or(0)
+                        )
+                    } else {
+                        format!("⚠ 加载项已加载，但发现异常：{}", hint)
+                    }
+                }
+                "starting" => "⏳ WPS 正在启动（不足 15 秒）：请稍等；若稍后仍看不到 MathCraft 选项卡，再运行一次 doctor。".to_string(),
+                "timeout" => format!("❌ MathCraft 选项卡未加载：{}", hint),
+                "no-wps" => "ℹ 当前没有运行中的 WPS：请打开 WPS 与任意文档后再运行 doctor；若在 WPS 里没有 MathCraft 选项卡，多在窗口启动后复测。".to_string(),
+                "no-window" => format!("⚠ {}", hint),
+                "unknown" => format!("⚠ {}", hint),
+                _ => format!("ℹ 当前加载状态：{}", state),
+            };
+        }
+    }
+
+    // 4) WPS 注册 / 信任配置
+    let js = jsaddons_dir();
+    let pub_path = js.join("publish.xml");
+    match fs::read_to_string(&pub_path) {
+        Ok(txt) => {
+            let has_name = txt.contains("MathCraftWps");
+            let has_url = txt.contains("127.0.0.1:8799");
+            lines.push(format!(
+                "【publish.xml】存在（{}）；包含 MathCraftWps={}，指向 127.0.0.1:8799={}",
+                pub_path.display(),
+                has_name,
+                has_url
+            ));
+            if !has_name || !has_url {
+                problems.push("publish.xml 未登记 MathCraftWps/本地地址".to_string());
+                if svc_ok {
+                    conclusion = "❌ WPS 加载项登记缺失：publish.xml 里没有 MathCraftWps 或不是 http://127.0.0.1:8799/，重新运行 MathCraft 安装包可恢复。".to_string();
+                }
+            }
+        }
+        Err(e) => {
+            lines.push(format!("【publish.xml】读取失败（{}）：{}", pub_path.display(), e));
+            problems.push("publish.xml 不存在或不可读".to_string());
+        }
+    }
+    let auth_path = js.join("authaddin.json");
+    match fs::read_to_string(&auth_path) {
+        Ok(txt) => {
+            let mut found = Vec::new();
+            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                if let Some(wps) = v.get("wps").and_then(|x| x.as_object()) {
+                    for (_k, e) in wps {
+                        if e.get("name").and_then(|x| x.as_str()) == Some("MathCraftWps") {
+                            let b2s = |v: Option<&Value>| match v.and_then(|x| x.as_bool()) {
+                                Some(true) => "true".to_string(),
+                                Some(false) => "false".to_string(),
+                                None => "?".to_string(),
+                            };
+                            found.push(format!(
+                                "enable={} isload={} path={}",
+                                b2s(e.get("enable")),
+                                b2s(e.get("isload")),
+                                e.get("path").and_then(|x| x.as_str()).unwrap_or("?")
+                            ));
+                        }
+                    }
+                }
+            }
+            if found.is_empty() {
+                lines.push("【authaddin.json】存在，但还没有 MathCraftWps 记录（首次信任加载项后会由 WPS 写入）".to_string());
+            } else {
+                lines.push(format!("【authaddin.json】MathCraftWps：{}", found.join("；")));
+            }
+        }
+        Err(_) => lines.push("【authaddin.json】不存在（WPS 尚未信任过加载项：首次打开文档点「确定/信任」后生成；若没弹过且无选项卡，可完全退出 WPS 重开）".to_string()),
+    }
+
+    // 5) 日志尾
+    let log_path = base_dir.join("service.log");
+    match fs::read(&log_path) {
+        Ok(b) => {
+            let txt = String::from_utf8_lossy(&b);
+            let all: Vec<&str> = txt.lines().filter(|l| !l.trim().is_empty()).collect();
+            let tail: Vec<&str> = all.iter().rev().take(8).rev().cloned().collect();
+            lines.push(format!("【service.log 尾 8 行】（{}）", log_path.display()));
+            for l in tail {
+                let short: String = l.chars().take(220).collect();
+                lines.push(format!("    {}", short));
+            }
+        }
+        Err(_) => lines.push(format!("【service.log】不存在：{}", log_path.display())),
+    }
+
+    // 6) 结论
+    if conclusion.is_empty() {
+        conclusion = "ℹ 诊断未发现明确异常；若 WPS 里仍无 MathCraft 选项卡，请完全退出所有 WPS 进程后重开并复测。".to_string();
+    }
+    lines.push(String::new());
+    lines.push(format!("【结论】{}", conclusion));
+
+    // 7) 导出诊断包
+    let want_zip: Option<PathBuf> = if let Some(v) = a.get("zip") {
+        Some(PathBuf::from(v))
+    } else if let Some(v) = a.get("out") {
+        Some(PathBuf::from(v))
+    } else if a.has("zip") || a.has("out") {
+        Some(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(format!("MathCraft-diag-{}.zip", now_compact())))
+    } else {
+        None
+    };
+    let mut summary = lines.join("\n") + "\n";
+    if let Some(zp) = want_zip {
+        let diag_text = diag_raw_res.clone().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"{}\"}}", e.replace('"', "'")));
+        match write_diag_zip(&zp, &summary, &diag_text, &base_dir) {
+            Ok(()) => summary.push_str(&format!("诊断包已导出：{}\n", zp.display())),
+            Err(e) => summary.push_str(&format!("诊断包导出失败：{}\n", e)),
+        }
+    }
+    Ok(Value::String(summary))
+}
+
+fn fmt_age(secs: i64) -> String {
+    if secs < 0 {
+        return "未知".to_string();
+    }
+    if secs < 60 {
+        format!("{} 秒", secs)
+    } else if secs < 3600 {
+        format!("{} 分 {} 秒", secs / 60, secs % 60)
+    } else {
+        format!("{} 小时 {} 分", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+// ---------------- pane（独立入口：不依赖功能区） ----------------
+
+fn service_exe_candidates() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            v.push(d.join("mathcraft-service.exe"));
+        }
+    }
+    if let Ok(la) = std::env::var("LOCALAPPDATA") {
+        v.push(PathBuf::from(la).join("MathCraft").join("mathcraft-service.exe"));
+    }
+    v
+}
+
+fn cmd_pane(a: &Args) -> Result<Value, String> {
+    let url = "http://127.0.0.1:8799/taskpane.html?standalone=1";
+    let healthy = service_http_timeout("GET", "/health", "", 1).is_ok();
+    let mut started = false;
+    if !healthy {
+        let svc = service_exe_candidates().into_iter().find(|p| p.is_file());
+        if let Some(svc) = svc {
+            let mut cmd = std::process::Command::new(&svc);
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            if cmd.spawn().is_ok() {
+                started = true;
+                for _ in 0..25 {
+                    std::thread::sleep(Duration::from_millis(200));
+                    if service_http_timeout("GET", "/health", "", 1).is_ok() {
+                        break;
+                    }
+                }
+            }
+        }
+        if service_http_timeout("GET", "/health", "", 1).is_err() {
+            return Err("本地服务未运行且无法启动；请重新运行 MathCraft 安装包".to_string());
+        }
+    }
+    let dry = a.has("dry-run");
+    if !dry {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", url])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.spawn().map_err(|e| format!("打开浏览器失败：{}", e))?;
+    }
+    Ok(json!({
+        "ok": true,
+        "action": "pane",
+        "standalone": true,
+        "startedService": started,
+        "opened": !dry,
+        "url": url,
+        "message": "独立预览页：可在浏览器里输入 LaTeX / 看预览 / 复制源码；它不连接 WPS 文档，写回文档请在 WPS 任务窗格里操作。",
+    }))
 }
 
 fn cmd_render(a: &Args) -> Result<Value, String> {

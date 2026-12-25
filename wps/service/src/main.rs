@@ -1,8 +1,10 @@
 //! MathCraft 本地服务：为 WPS 加载项提供静态资源（addon/）、插图上传（/upload-png）
-//! 与临时图片访问（/tmp/*.png），以及自动更新接口（/update/*），仅监听 127.0.0.1:8799。
+//! 与临时图片访问（/tmp/*.png），以及自动更新接口（/update/*）、加载诊断（/diag），
+//! 仅监听 127.0.0.1:8799。
 //! 纯 std + serde_json；更新联网走内置 HTTP 客户端（net 模块，不依赖系统 curl）。
 #![windows_subsystem = "windows"]
 
+mod diag;
 mod net;
 mod update;
 
@@ -218,11 +220,17 @@ fn handle(mut stream: TcpStream, addon_dir: PathBuf, tmp_dir: PathBuf, host_defa
         return;
     }
     let host = header_value(&head, "host").unwrap_or(host_default);
+    let ua = header_value(&head, "user-agent").unwrap_or_default();
 
     // 路由（不需要 body 的先处理）
     match (method, path_only) {
         ("GET", "/health") => {
             let body = format!("{{\"ok\":true,\"name\":\"MathCraft\",\"port\":{}}}", PORT);
+            send(&mut stream, status_for(200), "application/json; charset=utf-8", body.as_bytes());
+            return;
+        }
+        ("GET", "/diag") => {
+            let body = diag::snapshot_json().to_string();
             send(&mut stream, status_for(200), "application/json; charset=utf-8", body.as_bytes());
             return;
         }
@@ -269,7 +277,7 @@ fn handle(mut stream: TcpStream, addon_dir: PathBuf, tmp_dir: PathBuf, host_defa
             send(&mut stream, status_for(200), "application/json; charset=utf-8", js.as_bytes());
             return;
         }
-        (_, "/diag") | (_, "/ping") | (_, "/publish.xml") => {
+        (_, "/ping") | (_, "/publish.xml") => {
             send_status(&mut stream, status_for(204));
             return;
         }
@@ -321,6 +329,7 @@ fn handle(mut stream: TcpStream, addon_dir: PathBuf, tmp_dir: PathBuf, host_defa
     let parts = match safe_rel_path(path_only) {
         Some(p) => p,
         None => {
+            diag::record_addon_request(method, path_only, 404, &ua);
             send_status(&mut stream, status_for(404));
             return;
         }
@@ -342,8 +351,12 @@ fn handle(mut stream: TcpStream, addon_dir: PathBuf, tmp_dir: PathBuf, host_defa
             } else {
                 send(&mut stream, status_for(200), mime, &data);
             }
+            diag::record_addon_request(method, path_only, 200, &ua);
         }
-        Err(_) => send_status(&mut stream, status_for(404)),
+        Err(_) => {
+            diag::record_addon_request(method, path_only, 404, &ua);
+            send_status(&mut stream, status_for(404));
+        }
     }
 }
 
@@ -389,7 +402,8 @@ fn main() {
             return;
         }
     };
-    log(&format!("service started on 127.0.0.1:{} base={}", PORT, base.display()));
+    log(&format!("service started on 127.0.0.1:{} base={} version={}", PORT, base.display(), env!("CARGO_PKG_VERSION")));
+    diag::init(base.clone());
     update::init(base.clone());
     let host_default = format!("127.0.0.1:{}", PORT);
     for conn in listener.incoming() {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>公式编辑器 · MathCraft 1.4.4（WPS 加载项）</title>
+  <title>公式编辑器 · MathCraft 1.4.5（WPS 加载项）</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="editor/editor.css" />
 </head>
@@ -11,7 +11,7 @@
   <div id="app">
     <div class="topbar">
       <span class="brand" aria-hidden="true">ƒx</span>
-      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.4.4（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.4.4</span></span>
+      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.4.5（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.4.5</span></span>
       <span class="subtitle" id="subtitle">初始化中…</span>
       <button id="btnUpdate" class="up-btn" type="button" title="检查更新与自动更新设置">更新<span id="upDot" class="up-dot" hidden></span></button>
     </div>
@@ -108,6 +108,7 @@
         <div class="up-state" id="upState">—</div>
         <div class="up-msg" id="upMsg"></div>
       </div>
+      <div class="up-addon" id="upAddon" hidden></div>
       <label class="up-chk"><input type="checkbox" id="upAutoCheck" /> 自动检查更新（启动后与每 24 小时）</label>
       <label class="up-chk"><input type="checkbox" id="upAutoDownload" /> 自动下载更新包（后台下载并校验 SHA-256）</label>
       <label class="up-chk"><input type="checkbox" id="upAutoInstall" /> 自动安装更新（仅当 WPS 完全退出时执行，不会强关 WPS）</label>
@@ -118,6 +119,14 @@
         <button id="upInstall" class="primary" type="button">立即更新</button>
         <button id="upSkip" type="button" hidden>跳过此版本</button>
         <button id="upUnskip" type="button" hidden>恢复跳过</button>
+        <button id="upDiagBtn" type="button" title="检查 WPS 进程数/残留、ribbon 请求、publish.xml 与信任配置，生成诊断摘要">诊断</button>
+      </div>
+      <div class="up-diag" id="upDiag" hidden>
+        <pre id="upDiagText"></pre>
+        <div class="up-actions">
+          <button id="upDiagCopy" type="button">复制诊断信息</button>
+          <span class="up-diag-tip" id="upDiagTip">复制后可直接发给作者；命令行诊断包用 <code>mathcraft-cli doctor --zip</code></span>
+        </div>
       </div>
       <div class="up-tip" id="upTip">提示：安装更新需先保存文档并完全退出 WPS；退出后会自动完成安装。</div>
     </div>

@@ -1,5 +1,32 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.4.4 · Windows 64 位 · 离线安装包
+版本 1.4.5 · Windows 64 位 · 离线安装包
+
+1.4.5 更新要点（修复「WPS 里 MathCraft 选项卡偶发不显示」的可观测与自救，P0）
+  · 背景：WPS 的 Web 加载项是异步挂载的；若机器上残留旧的 wps.exe（尤其无窗口进程）时
+    再启动新实例，WPS 可能没有拉取/挂上 MathCraft 选项卡，且全程静默。
+  · 服务新增 addon 请求日志：对 /ribbon.xml、/taskpane.html、/editor/* 等静态资源的 GET
+    逐条写入 service.log（时间、方法、路径、状态码、UA），并后台枚举 wps.exe 进程
+    （PID、启动时间、是否有窗口），识别距最新实例 60 秒以上的无窗口残留进程。
+  · 加载状态判定：WPS 已运行超过 15 秒仍没收到 ribbon.xml 请求（或检测到无窗口残留）时，
+    给出可操作提示「完全退出所有 WPS 进程（任务管理器确认无 wps.exe）后重新打开文档」；
+    服务后台巡检会把进程变化/未加载判定写入 service.log，并在判定未加载时尝试弹 Windows
+    系统气泡通知（通知图标脚本，失败只记日志，不影响使用）。
+  · /update/status 增加 wpsProcessCount、wpsVisibleCount、wpsResidualCount、lastRibbonRequestAt、
+    lastAddonRequestAt、addonRequestCount、addonState、addonLoadedHint、serviceStartedAt；
+    新增 GET /diag 返回完整诊断 JSON（含最近 30 条 addon 请求、进程列表、publish.xml 与
+    authaddin.json 检查结果）。更新面板在 hint 非空时显示黄色提示条。
+  · 新增 mathcraft-cli doctor [--zip [FILE]]：一次给出人话结论（服务/端口、WPS 进程与残留、
+    最近 ribbon 请求、publish.xml、authaddin.json、日志尾），--zip 可同时导出诊断包
+    （summary.txt、diag.json、service.log、update.json、publish.xml、authaddin.json、
+    wps_tasklist.txt、meta.json），反馈问题时一键带上。
+  · 更新面板新增「诊断」按钮：显示诊断摘要（版本、加载状态、进程、请求、注册/信任）
+    并支持「复制诊断信息」。
+  · 新增 mathcraft-cli pane [--dry-run]：不依赖功能区，用默认浏览器打开独立公式编辑器页
+    （预览/复制 LaTeX；不连接 WPS 文档，写回文档仍需任务窗格）。服务未启动时会自动拉起。
+  · 安装完成提示与「计划更新」提示会显示检测到的 wps.exe 进程数量，提醒完全退出 WPS
+    后新加载项/更新才生效。
+  · 局限：未做常驻托盘图标；独立浏览器页不能写回 WPS 文档；本地 jsaddon / 极简启动器
+    方向留待后续验证评估。
 
 1.4.4 更新要点
   · 新建公式默认「跟随段落字号」：任务窗格字号旁新增「跟随」按钮（默认开启，显示为高亮）。
@@ -72,7 +99,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 1.3.3 更新要点
   · 新增系统卸载入口：Windows「设置 → 应用 → 已安装的应用」中出现「MathCraft 公式编辑器」，
     可直接点卸载（当前用户级，无需管理员）；卸载会停服务、删开机自启、清 publish.xml 条目、删安装目录
-  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.4.4.exe --uninstall 仍可用
+  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.4.5.exe --uninstall 仍可用
   · 升级安装时自动清理安装目录里旧版本安装器副本（MathCraft-Setup-1.x.exe），不再越攒越多
 
 1.3.2 更新要点
@@ -105,7 +132,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.4.4.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.4.5.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -129,7 +156,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.4.4.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.4.5.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -181,7 +208,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 方式一（推荐）：Windows「设置 → 应用 → 已安装的应用」里找到「MathCraft 公式编辑器」→ 卸载。
   也可以在「控制面板 → 程序和功能」里找到它（当前用户安装，无需管理员）。
 方式二：运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd。
-方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.4.4.exe --uninstall
+方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.4.5.exe --uninstall
   （加 --silent 可静默卸载）。
 · 卸载会：停止本地服务（8799）、删除开机自启项、从 publish.xml 移除 MathCraftWps、
   注销系统卸载入口、删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
@@ -245,8 +272,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.4.4 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.4.4。
+  update --skip 1.4.5 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.4.5。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
@@ -265,7 +292,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
   或查看 %LOCALAPPDATA%\MathCraft\service.log 里带 [update] 的最近几行；
   常见原因是这台机器只能经代理访问 GitHub——把代理配到 Windows「Internet 选项」或
   HTTPS_PROXY 环境变量后重启服务（或重开 WPS）再试即可。
-· 任务窗格较窄时标题只显示「公式编辑器 v1.4.4」：鼠标悬停标题可看完整标题；版本徽标始终可见。
+· 任务窗格较窄时标题只显示「公式编辑器 v1.4.5」：鼠标悬停标题可看完整标题；版本徽标始终可见。
 · 行内公式偏高/偏低，或旧版（≤1.4.1）把正文文字整体下沉了：
   - 被旧版污染的文档用 mathcraft-cli fix-baseline 一键清理（见 1.4.2 更新要点），或在 WPS 里
     Ctrl+A →「字体」→「字符间距」→ 位置「标准」清除；已有公式保存后重新单击→确定一次会按新规则写位置；
@@ -274,6 +301,13 @@ MathCraft 公式编辑器 · WPS 文字加载项
 · 插进 14pt 段落的公式却还是 12pt：先看窗格字号旁「跟随」是否高亮；若此前点过 A−/A+，
   「跟随」会熄灭并显示手动字号——点「跟随」即按光标所在段落字号重设，再点「确定」。
   注意若在 WPS 里改完段落字号才想更新已有公式，需要重新单击公式并确认字号后再点「确定」。
+· WPS 里偶发没有 MathCraft 选项卡（其它选项卡都在）：
+  - 先完全退出所有 WPS 进程（任务管理器确认无 wps.exe；注意可能残留无窗口的旧进程），重开一次
+    通常即恢复；
+  - 运行 mathcraft-cli doctor 查看结论：若显示「WPS 已运行 N 秒但未收到 ribbon.xml 请求」或
+    「无窗口残留进程」，按提示完全退出 WPS 后重开；附 --zip 可导出诊断包发作者；
+  - 运行 mathcraft-cli pane 可绕过功能区打开独立编辑器（仅预览/排版，不能写回文档）；
+  - 若服务本身未运行，见上一节「服务没起来」。
 · 想让 agent/脚本不弹窗往 docx 写公式：用上面的 mathcraft-cli（不需要打开 WPS）。
 · 升级/重装：退出 WPS 后重新运行新版安装包即可覆盖安装。
 · 兼容性：实测于 WPS 文字个人版 12.1.0.30321（Win10 x64）；使用系统自带

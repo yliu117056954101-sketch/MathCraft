@@ -1,7 +1,7 @@
 //! MathCraft 离线安装/卸载器（单文件 exe，内嵌加载项与本地服务）
 //! 安装：把文件解到 %LOCALAPPDATA%\MathCraft，写 publish.xml、注册 HKCU 开机自启并启动本地服务；
 //! 并自动迁移旧版 FormulaPad（清理旧入口、旧自启项与旧目录）。
-//! 卸载：MathCraft-Setup-1.4.4.exe --uninstall（或 Windows 设置→应用→已安装的应用）
+//! 卸载：MathCraft-Setup-1.4.5.exe --uninstall（或 Windows 设置→应用→已安装的应用）
 #![windows_subsystem = "console"]
 
 mod payload_files;
@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const APP_NAME: &str = "MathCraft";
-const VERSION: &str = "1.4.4";
+const VERSION: &str = "1.4.5";
 const SERVICE_EXE: &str = "mathcraft-service.exe";
-const SETUP_EXE: &str = "MathCraft-Setup-1.4.4.exe";
+const SETUP_EXE: &str = "MathCraft-Setup-1.4.5.exe";
 const UNINSTALL_CMD: &str = "卸载MathCraft.cmd";
 const README_NAME: &str = "使用说明.txt";
 const PORT: u16 = 8799;
@@ -482,6 +482,22 @@ fn pause_if_needed(silent: bool) {
     }
 }
 
+fn wps_process_count() -> usize {
+    let mut cmd = std::process::Command::new("tasklist");
+    cmd.args(["/FI", "IMAGENAME eq wps.exe", "/NH"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| l.to_ascii_lowercase().contains("wps.exe"))
+            .count(),
+        Err(_) => 0,
+    }
+}
+
 fn install(silent: bool) {
     println!("======================================================");
     println!(" MathCraft 公式编辑器 · WPS 文字加载项  安装程序 v{}", VERSION);
@@ -602,8 +618,17 @@ fn install(silent: bool) {
         println!("[警告] 本地服务未在 6 秒内就绪，请查看日志：{}", dir.join("service.log").display());
     }
 
+    let wps_n = wps_process_count();
     println!("\n------------- 安装完成，下一步 -------------");
-    println!("1. 若 WPS 正在运行，请先完全退出（含托盘/后台进程）再重新打开；");
+    if wps_n > 0 {
+        println!(
+            "当前检测到 {} 个 wps.exe 进程：新加载项/更新必须完全退出所有 WPS 进程（任务管理器确认无 wps.exe 残留）后重新打开文档才生效。",
+            wps_n
+        );
+    } else {
+        println!("当前未检测到 WPS 进程：直接打开 WPS 即可。");
+    }
+    println!("1. 若 WPS 正在运行，请先完全退出（任务管理器确认无 wps.exe 残留）再重新打开；");
     println!("2. 首次载入会弹「加载项 MathCraftWps 位于 http://127.0.0.1:8799，是否信任」→ 点【确定】；");
     println!("   点完信任后若功能区还没出现【MathCraft】，请完全退出 WPS 再重开一次；");
     println!("3. 功能区出现【MathCraft】→ 点【插入/编辑公式】打开任务窗格；");

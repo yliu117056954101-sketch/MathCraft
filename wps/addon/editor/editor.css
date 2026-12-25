@@ -526,6 +526,22 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 .up-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .up-actions button { height: 28px; min-height: 28px; padding: 0 10px; font-size: 11.5px; }
 .up-tip { margin-top: 8px; font-size: 10.5px; color: var(--muted); line-height: 1.5; }
+.up-addon {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #fff7e6;
+  border: 1px solid #f4d9a2;
+  color: #8a4b00;
+  font-size: 10.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.up-diag { margin-top: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafc; }
+.up-diag pre { margin: 0; max-height: 170px; overflow: auto; font: 10.5px/1.45 Consolas, "Courier New", monospace; white-space: pre-wrap; word-break: break-word; color: #334155; user-select: text; }
+.up-diag .up-actions { margin-top: 6px; align-items: center; }
+.up-diag-tip { font-size: 10px; color: var(--muted); line-height: 1.4; }
+.up-diag-tip code { font-family: Consolas, monospace; font-size: 9.5px; }
 
 /* ---------- 轻提示 ---------- */
 .toast {

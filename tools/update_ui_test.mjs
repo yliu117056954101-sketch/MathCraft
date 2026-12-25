@@ -15,13 +15,36 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 
 // 模拟服务状态
 const st = {
-  ok: true, current: '1.4.4', latest: '1.4.5', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.4.5（当前 v1.4.4）', wpsRunning: true, pendingInstall: false,
-  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.4.5',
+  ok: true, current: '1.4.5', latest: '1.4.6', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.4.6（当前 v1.4.5）', wpsRunning: true, pendingInstall: false,
+  lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.4.6',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, baselineAlign: true, skipVersion: '' },
+  wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
+  lastRibbonRequestAt: 1790000000, lastAddonRequestAt: 1790000000, addonRequestCount: 12,
+  addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
+};
+const diag = {
+  ok: true, name: 'MathCraft', version: '1.4.5', port: 8799,
+  addonState: 'loaded', addonLoaded: true, addonLoadedHint: '',
+  wpsProcessCount: 2, wpsVisibleCount: 1, wpsResidualCount: 0,
+  wpsProcesses: [{ pid: 100, startedAt: 1789999000, hasWindow: true, residual: false },
+                 { pid: 101, startedAt: 1789999001, hasWindow: false, residual: false }],
+  lastRibbonRequestAt: 1790000000, lastAddonRequestAt: 1790000000, addonRequestCount: 12,
+  recentAddonRequests: [{ at: 1790000000, method: 'GET', path: '/ribbon.xml', status: 200, ua: 'WPS' }],
+  publishXml: { exists: true, hasMathCraftWps: true, hasLocalUrl: true },
+  authAddin: { exists: true, mathcraft: [{ enable: true, isload: true, path: 'http://127.0.0.1:8799' }] },
+  baseDir: 'C:////Users////test////AppData////Local////MathCraft',
 };
 const calls = [];
+await page.route('**/diag', async (route) => {
+  const body = JSON.parse(JSON.stringify(diag));
+  body.addonLoadedHint = st.addonLoadedHint;
+  body.wpsProcessCount = st.wpsProcessCount;
+  body.wpsVisibleCount = st.wpsVisibleCount;
+  body.wpsResidualCount = st.wpsResidualCount;
+  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+});
 await page.route('**/update/**', async (route) => {
   const req = route.request();
   const path = new URL(req.url()).pathname;
@@ -63,7 +86,7 @@ const fail = (m) => { throw new Error(m); };
 await page.goto(PAGE_URL);
 await page.waitForFunction('window.__formulaReady === true', null, { timeout: 30000 });
 await page.waitForTimeout(500);
-await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.4.5"', null, { timeout: 5000 });
+await page.waitForFunction('document.getElementById("upLatest").textContent === "v1.4.6"', null, { timeout: 5000 });
 
 // 1) 顶栏按钮与小红点
 const dotVisible = await page.evaluate('!document.getElementById("upDot").hidden');
@@ -93,7 +116,7 @@ const init = await page.evaluate(() => ({
   tip: document.getElementById('upTip').textContent,
 }));
 console.log('2) 初始面板:', JSON.stringify(init));
-if (init.cur !== 'v1.4.4' || init.latest !== 'v1.4.5') fail('版本显示错误');
+if (init.cur !== 'v1.4.5' || init.latest !== 'v1.4.6') fail('版本显示错误');
 if (!init.ac || init.ad || init.ai) fail('默认开关应为 自动检查开 / 自动下载关 / 自动安装关');
 if (!init.bl) fail('行内基线对齐开关默认应勾选');
 if (init.disDownload || !init.disInstall || init.skipHidden || !init.unskipHidden) fail('按钮初始状态不对');
@@ -107,6 +130,27 @@ await page.check('#upBaselineAlign');
 await page.waitForTimeout(400);
 if (!calls.some((c) => c.path === '/update/config' && c.body.baselineAlign === true)) fail('未发送 baselineAlign=true');
 console.log('2b) 基线对齐开关：关闭/恢复 → baselineAlign false/true 已 POST');
+
+// 2c) 加载提示与诊断按钮
+if (await page.evaluate('!document.getElementById("upAddon").hidden')) fail('无异常时加载提示应隐藏');
+await page.click('#upDiagBtn');
+await page.waitForTimeout(400);
+const diagShown = await page.evaluate(() => ({
+  vis: !document.getElementById('upDiag').hidden,
+  txt: document.getElementById('upDiagText').textContent,
+}));
+if (!diagShown.vis || !diagShown.txt.includes('加载状态') || !diagShown.txt.includes('pid=100')) fail('诊断摘要未显示/WPS 进程缺失: ' + JSON.stringify(diagShown));
+console.log('2c) 诊断按钮：显示诊断摘要（含进程/请求/publish/auth）');
+st.addonLoadedHint = '检测到 1 个无窗口的旧 WPS 残留进程。若重开文档后没有 MathCraft 选项卡，请完全退出所有 WPS 进程后重新打开。';
+await page.click('#upCheck');
+await page.waitForTimeout(500);
+const hintShown = await page.evaluate(() => ({
+  vis: !document.getElementById('upAddon').hidden,
+  txt: document.getElementById('upAddon').textContent,
+}));
+if (!hintShown.vis || !hintShown.txt.includes('残留')) fail('addonLoadedHint 未显示: ' + JSON.stringify(hintShown));
+st.addonLoadedHint = '';
+console.log('2d) 加载异常提示：addonLoadedHint 显示在更新面板');
 
 // 3) 开关：自动下载
 await page.check('#upAutoDownload');
