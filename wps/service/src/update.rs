@@ -701,6 +701,8 @@ fn status_json() -> String {
     let has_update = newer(&latest, CURRENT);
     let skipped = has_update && cfg.skip_version == latest;
     let downloaded = is_downloaded(&base, &latest);
+    // 历史遗留的 pendingInstall（例如旧版卡在「等待退出 WPS」后直接覆盖装了新版）在已无更新时不再生效
+    let pending_install = cfg.pending_install && has_update;
     let release_url = if !r.release_url.is_empty() {
         r.release_url.clone()
     } else if !latest.is_empty() {
@@ -724,7 +726,7 @@ fn status_json() -> String {
         "status": status,
         "message": r.message,
         "wpsRunning": wps_running(),
-        "pendingInstall": cfg.pending_install,
+        "pendingInstall": pending_install,
         "lastCheckedAt": cfg.last_checked_at,
         "releaseUrl": release_url,
         "installerPath": installer_path_s,
@@ -803,7 +805,18 @@ pub fn init(base_dir: PathBuf) {
         let mut tick: u64 = 0;
         loop {
             tick += 1;
-            let cfg = Config::load(&base_dir);
+            let mut cfg = Config::load(&base_dir);
+            // 清理历史遗留 pendingInstall：当前已无可见的更新版本（比如升级后被直接覆盖装了新版），
+            // 不能在以后新版本发布时被误当成「用户早已确认安装」而自动安装。
+            if cfg.pending_install {
+                let r_latest = rt().lock().map(|r| r.latest.clone()).unwrap_or_default();
+                let cur_latest = if !r_latest.is_empty() { r_latest } else { cfg.latest_version.clone() };
+                if !newer(&cur_latest, CURRENT) {
+                    cfg.pending_install = false;
+                    cfg.save(&base_dir);
+                    log(&base_dir, "清除过期的待安装标记（当前已无更新可装）");
+                }
+            }
             // 0) 已点过「立即更新」（pendingInstall）但还剩无窗口残留 wps.exe 时：按清理残留规则自动清掉，
             //    避免 WPS 退出后因残留进程永远无法自动安装（只清无窗口旧实例，有可见 WPS 时只清更早的旧残留）。
             if cfg.pending_install && !ACTING.load(Ordering::SeqCst) && wps_running() {
