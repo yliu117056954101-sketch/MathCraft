@@ -1,0 +1,8 @@
+[package]
+name = "eqx"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tiny-skia = { version = "0.12.0", features = ["png-format"] }
+ttf-parser = "0.25.1"

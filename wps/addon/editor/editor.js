@@ -1,0 +1,987 @@
+// 公式编辑器（LaTeX 源码版）：源码输入 → 实时预览 → 定稿写入 WPS。
+// WASM 只负责 LaTeX → PNG 渲染与调色板图标；不再维护二维光标/画布命中/空槽框。
+// 交互：单击文档里的公式 → 源码回填 → 改完点「确定」原地替换；点正文（选区无公式）→ 复位新建，确定即插入。
+(function () {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+
+  const state = {
+    eqx: null,
+    meta: null,
+    bridge: null,
+    mock: null,
+    tplCat: 0,
+    symCat: 0,
+    palTab: "tpl",
+    display: false,
+    fontSize: 12,
+    zoom: 1,
+    editingId: null,
+    editingShape: null,
+    previewUrl: null,
+    valid: false,
+    norm: "",
+    iconCache: { tpl: {}, sym: {} },
+    tplToken: 0,
+    baselineKey: null,
+    ignoreKey: null,
+    suppressPoll: false,
+    committing: false,
+    pollBusy: false,
+  };
+  window.__formulaEditor = state;
+
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove("show"), 2200);
+  }
+
+  // ---------- 源码读写 / 规范化 ----------
+
+  function getSource() {
+    const el = $("src");
+    return el ? el.value : "";
+  }
+  function setSource(s) {
+    const el = $("src");
+    if (el && el.value !== s) el.value = s;
+  }
+
+  /** 去掉用户从别处粘贴时常见的数学定界符：$$...$$、$...$、\[...\]、\(...\) */
+  function normalizeSource(src) {
+    let s = String(src == null ? "" : src).trim();
+    let changed = true;
+    while (changed && s.length >= 2) {
+      changed = false;
+      const pairs = [["$$", "$$"], ["$", "$"], ["\\[", "\\]"], ["\\(", "\\)"]];
+      for (const [a, b] of pairs) {
+        if (s.length >= a.length + b.length && s.startsWith(a) && s.endsWith(b)) {
+          s = s.slice(a.length, s.length - b.length).trim();
+          changed = true;
+          break;
+        }
+      }
+    }
+    return s;
+  }
+
+  // ---------- 源码校验（与 eqx latex.rs 支持的 LaTeX 子集保持一致） ----------
+
+  const KNOWN_CMDS = new Set(
+    (
+      // 结构 / 环境 / 文本 / 间距 / 定界符名
+      "frac dfrac tfrac binom dbinom tbinom overrightarrow overleftarrow overleftrightarrow xrightarrow xleftarrow sqrt left right begin end text mathrm operatorname textrm , : > ; ! quad qquad limits nolimits displaystyle textstyle overline underline overbrace underbrace " +
+      "lfloor rfloor lceil rceil lbrace rbrace langle rangle vert Vert " +
+      // 重音
+      "hat bar vec tilde dot ddot check breve acute grave widehat widetilde " +
+      // 正体函数名
+      "sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh log ln lg exp lim max min sup inf det gcd bmod mod deg dim ker Pr " +
+      // 希腊字母
+      "alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega " +
+      // 运算符 / 关系 / 箭头 / 逻辑 / 集合 / 其他符号
+      "pm mp times div cdot circ le leq ge geq ne neq approx equiv sim propto infty partial nabla to rightarrow leftarrow Rightarrow Leftarrow Leftrightarrow leftrightarrow in notin subset subseteq cup cap emptyset forall exists cdotp ast prime ldots dots cdots vdots ddots angle perp parallel mid langle rangle sum prod coprod int iint iiint oint bigcup bigcap bigvee bigwedge"
+    ).split(/\s+/)
+  );
+  // 单字符命令：\{ \} \| \\ \, \; \: \> \! 以及反斜杠+空格
+  ["{", "}", "|", "\\", ",", ":", ">", ";", "!", " "].forEach((c) => KNOWN_CMDS.add(c));
+
+  const KNOWN_ENVS = new Set(["pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "cases", "aligned", "align", "align*", "array"]);
+
+  /** 返回 { ok, norm, error }：空源码时 ok=false 且 error 为空（未输入不是错误） */
+  function validateSource(src) {
+    const norm = normalizeSource(src);
+    if (!norm) return { ok: false, norm: "", error: "" };
+    const s = norm;
+    const n = s.length;
+    let depth = 0;
+    let leftCnt = 0;
+    let rightCnt = 0;
+    const envStack = [];
+    let i = 0;
+    while (i < n) {
+      const ch = s[i];
+      if (ch === "\\") {
+        let j = i + 1;
+        if (j >= n) return { ok: false, norm, error: "源码末尾多了一个反斜杠 \\" };
+        if (/[A-Za-z]/.test(s[j])) {
+          while (j < n && /[A-Za-z]/.test(s[j])) j++;
+          const cmd = s.slice(i + 1, j);
+          if (!KNOWN_CMDS.has(cmd)) {
+            return { ok: false, norm, error: "不支持的命令：\\" + cmd + "（检查拼写，或用下方模板/符号面板插入）" };
+          }
+          if (cmd === "left") leftCnt++;
+          else if (cmd === "right") rightCnt++;
+          else if (cmd === "begin" || cmd === "end") {
+            let k = j;
+            while (k < n && /\s/.test(s[k])) k++;
+            if (s[k] !== "{") return { ok: false, norm, error: "\\" + cmd + " 后面缺少 {环境名}" };
+            const close = s.indexOf("}", k);
+            if (close < 0) return { ok: false, norm, error: "\\" + cmd + " 后的 {环境名} 没有闭合" };
+            const env = s.slice(k + 1, close);
+            if (cmd === "begin") {
+              if (!KNOWN_ENVS.has(env)) return { ok: false, norm, error: "不支持的环境：" + env };
+              envStack.push(env);
+            } else {
+              if (!envStack.length) return { ok: false, norm, error: "\\end{" + env + "} 没有对应的 \\begin" };
+              const top = envStack.pop();
+              if (top !== env) return { ok: false, norm, error: "\\begin{" + top + "} 与 \\end{" + env + "} 不匹配" };
+            }
+            j = close + 1;
+          }
+          i = j;
+          continue;
+        }
+        i += 2; // 单字符命令（\{ \} \\ \, 等）
+        continue;
+      }
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth < 0) return { ok: false, norm, error: "多了一个右花括号 }" };
+      }
+      i++;
+    }
+    if (depth > 0) return { ok: false, norm, error: "缺少 " + depth + " 个右花括号 }" };
+    if (envStack.length) return { ok: false, norm, error: "\\begin{" + envStack[envStack.length - 1] + "} 缺少对应的 \\end" };
+    if (leftCnt > rightCnt) return { ok: false, norm, error: "\\left 缺少配对的 \\right" };
+    if (rightCnt > leftCnt) return { ok: false, norm, error: "\\right 缺少配对的 \\left" };
+    return { ok: true, norm, error: "" };
+  }
+
+  // ---------- 模板片段 / 符号命令 ----------
+
+  const CURSOR_MARK = "‸";
+
+  /** 模板 id（与 WASM meta 的 tplCats[].items[].id 一致）→ 插入源码框的 LaTeX 片段，‸ 标记插入后光标位置 */
+  const TPL_SNIPPETS = {
+    Frac: "\\frac{‸}{}",
+    Binom: "\\binom{‸}{}",
+    Sqrt: "\\sqrt{‸}",
+    SqrtDeg: "\\sqrt[‸]{}",
+    Sup: "^{‸}",
+    Sub: "_{‸}",
+    SupSub: "{‸}_{}^{}",
+    Prescript: "{}_{}^{}‸",
+    Sum: "\\sum_{‸}^{}",
+    Prod: "\\prod_{‸}^{}",
+    Coprod: "\\coprod_{‸}^{}",
+    Union: "\\bigcup_{‸}^{}",
+    Intersect: "\\bigcap_{‸}^{}",
+    Wedge: "\\bigwedge_{‸}^{}",
+    Vee: "\\bigvee_{‸}^{}",
+    Int: "\\int_{‸}^{}",
+    Iint: "\\iint_{‸}^{}",
+    Iiint: "\\iiint_{‸}^{}",
+    Oint: "\\oint_{‸}^{}",
+    Limit: "\\lim_{‸}",
+    FnLog: "\\log_{‸}",
+    FnLn: "\\ln‸",
+    FnMax: "\\max_{‸}",
+    FnMin: "\\min_{‸}",
+    FnSup: "\\sup_{‸}",
+    FnInf: "\\inf_{‸}",
+    Paren: "\\left(‸\\right)",
+    Bracket: "\\left[‸\\right]",
+    Brace: "\\left\\{‸\\right\\}",
+    Angle: "\\left\\langle‸\\right\\rangle",
+    Norm: "\\left\\|‸\\right\\|",
+    Abs: "\\left|‸\\right|",
+    Floor: "\\left\\lfloor‸\\right\\rfloor",
+    Ceil: "\\left\\lceil‸\\right\\rceil",
+    LeftOnly: "\\left(‸\\right.",
+    Matrix2: "\\begin{pmatrix} ‸ & \\\\ & \\end{pmatrix}",
+    Mat12: "\\begin{pmatrix} ‸ & \\end{pmatrix}",
+    Mat21: "\\begin{pmatrix} ‸ \\\\ \\\\ \\end{pmatrix}",
+    Mat13: "\\begin{pmatrix} ‸ & & \\end{pmatrix}",
+    Mat31: "\\begin{pmatrix} ‸ \\\\ \\\\ \\\\ \\end{pmatrix}",
+    Mat33: "\\begin{pmatrix} ‸ & & \\\\ & & \\\\ & & \\end{pmatrix}",
+    MatBracket2: "\\begin{bmatrix} ‸ & \\\\ & \\end{bmatrix}",
+    MatDet2: "\\begin{vmatrix} ‸ & \\\\ & \\end{vmatrix}",
+    Cases: "\\begin{cases} ‸ & \\\\ & \\end{cases}",
+    Aligned: "\\begin{aligned} ‸ & \\\\ & \\end{aligned}",
+    OverRight: "\\overrightarrow{‸}",
+    OverLeft: "\\overleftarrow{‸}",
+    XRight: "\\xrightarrow[]{‸}",
+    XLeft: "\\xleftarrow[]{‸}",
+    Overline: "\\overline{‸}",
+    Underline: "\\underline{‸}",
+    Overbrace: "\\overbrace{‸}^{}",
+    Underbrace: "\\underbrace{‸}_{}",
+    Hat: "\\hat{‸}",
+    Bar: "\\bar{‸}",
+    Vec: "\\vec{‸}",
+    Tilde: "\\tilde{‸}",
+    Dot: "\\dot{‸}",
+    Ddot: "\\ddot{‸}",
+    Check: "\\check{‸}",
+    Breve: "\\breve{‸}",
+    Acute: "\\acute{‸}",
+    Grave: "\\grave{‸}",
+    WideHat: "\\widehat{‸}",
+    WideTilde: "\\widetilde{‸}",
+  };
+
+  /** 调色板符号（Unicode）→ 插入源码框的 LaTeX；没有对应命令的符号直接插原字符 */
+  const SYM_LATEX = {
+    // 关系
+    "=": "=", "≠": "\\ne", "<": "<", ">": ">", "≤": "\\le", "≥": "\\ge", "≈": "\\approx", "≡": "\\equiv",
+    "∼": "\\sim", "∝": "\\propto",
+    // 运算
+    "+": "+", "−": "−", "±": "\\pm", "∓": "\\mp", "×": "\\times", "÷": "\\div", "·": "\\cdot", "∘": "\\circ",
+    "∗": "\\ast", "√": "\\sqrt{}", "∂": "\\partial", "∇": "\\nabla", "∑": "\\sum", "∏": "\\prod",
+    "∫": "\\int", "∬": "\\iint", "∭": "\\iiint", "∮": "\\oint",
+    // 箭头
+    "→": "\\to", "←": "\\leftarrow", "↔": "\\leftrightarrow", "⇒": "\\Rightarrow", "⇐": "\\Leftarrow", "⇔": "\\Leftrightarrow",
+    // 逻辑
+    "∀": "\\forall", "∃": "\\exists",
+    // 集合
+    "∈": "\\in", "∉": "\\notin", "∅": "\\emptyset", "∪": "\\cup", "∩": "\\cap", "⊂": "\\subset", "⊆": "\\subseteq",
+    // 希腊小写
+    "α": "\\alpha", "β": "\\beta", "γ": "\\gamma", "δ": "\\delta", "ε": "\\varepsilon", "ζ": "\\zeta", "η": "\\eta",
+    "θ": "\\theta", "ι": "\\iota", "κ": "\\kappa", "λ": "\\lambda", "μ": "\\mu", "ν": "\\nu", "ξ": "\\xi",
+    "π": "\\pi", "ρ": "\\rho", "σ": "\\sigma", "τ": "\\tau", "υ": "\\upsilon", "φ": "\\varphi", "χ": "\\chi",
+    "ψ": "\\psi", "ω": "\\omega",
+    // 希腊大写
+    "Γ": "\\Gamma", "Δ": "\\Delta", "Θ": "\\Theta", "Λ": "\\Lambda", "Ξ": "\\Xi", "Π": "\\Pi", "Σ": "\\Sigma",
+    "Υ": "\\Upsilon", "Φ": "\\Phi", "Ψ": "\\Psi", "Ω": "\\Omega",
+    // 杂项
+    "∞": "\\infty", "∠": "\\angle", "′": "\\prime", "⊥": "\\perp", "∥": "\\parallel", "⋯": "\\cdots", "…": "\\ldots",
+  };
+
+  function tplSnippet(id) {
+    const s = TPL_SNIPPETS[id];
+    if (!s) return null;
+    const i = s.indexOf(CURSOR_MARK);
+    if (i < 0) return { text: s, caret: s.length };
+    return { text: s.slice(0, i) + s.slice(i + CURSOR_MARK.length), caret: i };
+  }
+
+  /** 把文本插到源码框当前光标/选区处；caret 为插入文本内的光标偏移（缺省在末尾） */
+  function insertIntoSource(text, caret) {
+    const el = $("src");
+    const start = el.selectionStart != null ? el.selectionStart : el.value.length;
+    const end = el.selectionEnd != null ? el.selectionEnd : el.value.length;
+    let ins = text;
+    // \cmd 末尾补一个空格，避免 \alphax 这种粘连（LaTeX 源码里空格不参与排版）
+    if (/\\[A-Za-z]+$/.test(ins)) ins += " ";
+    el.focus();
+    if (typeof el.setRangeText === "function") {
+      el.setRangeText(ins, start, end, "end");
+    } else {
+      el.value = el.value.slice(0, start) + ins + el.value.slice(end);
+      el.setSelectionRange(start + ins.length, start + ins.length);
+    }
+    const pos = start + (caret == null ? ins.length : caret);
+    el.setSelectionRange(pos, pos);
+    updateChrome();
+    scheduleRefresh(0);
+  }
+
+  // ---------- 当前内容 key（判断是否改动过 / 是否与选中文档公式一致） ----------
+
+  function keyOfMeta(m) {
+    return JSON.stringify({
+      latex: normalizeSource(m.latex),
+      fontSize: Math.round(Number(m.fontSize) || 12),
+      display: !!m.display,
+    });
+  }
+  function currentKey() {
+    return keyOfMeta({ latex: normalizeSource(getSource()), fontSize: state.fontSize, display: state.display });
+  }
+  function isDirty() {
+    if (state.baselineKey === null) return false;
+    return currentKey() !== state.baselineKey;
+  }
+
+  // ---- PNG DPI：给导出的 PNG 写入 pHYs（像素/米），让 WPS 按目标磅值自然尺寸插图，避免先撑大再缩回的页面闪动 ----
+  let _crcTable = null;
+  function crc32(bytes) {
+    if (!_crcTable) {
+      _crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        _crcTable[n] = c >>> 0;
+      }
+    }
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = _crcTable[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  /** 返回带 pHYs 的新 PNG 字节（在 IHDR 之后插入 pHYs 块） */
+  function pngWithDpi(png, dpi) {
+    try {
+      if (dpi <= 0 || png.length < 33) return png;
+      const dv = new DataView(png.buffer, png.byteOffset, png.byteLength);
+      const ihdrLen = dv.getUint32(8);
+      const insertAt = 8 + 12 + ihdrLen; // 8 签名 + IHDR(12+len)
+      const ppm = Math.max(1, Math.round(dpi / 0.0254));
+      const chunk = new Uint8Array(21);
+      const cv = new DataView(chunk.buffer);
+      cv.setUint32(0, 9); // data length
+      chunk.set([0x70, 0x48, 0x59, 0x73], 4); // 'pHYs'
+      cv.setUint32(8, ppm);
+      cv.setUint32(12, ppm);
+      chunk[16] = 1; // unit = meter
+      const c = crc32(chunk.subarray(4, 17));
+      cv.setUint32(17, c);
+      const out = new Uint8Array(png.length + 21);
+      out.set(png.subarray(0, insertAt), 0);
+      out.set(chunk, insertAt);
+      out.set(png.subarray(insertAt), insertAt + 21);
+      return out;
+    } catch (e) {
+      return png;
+    }
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.onerror = reject;
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  function loadImageBytes(bytes) {
+    return new Promise((resolve, reject) => {
+      const blob = new Blob([bytes], { type: "image/png" });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => resolve({ img, url, w: img.naturalWidth, h: img.naturalHeight });
+      img.onerror = () => reject(new Error("PNG 解码失败"));
+      img.src = url;
+    });
+  }
+
+  // ---------- 调色板（模板/符号均只往源码框插片段） ----------
+
+  function iconUrl(kind, key, px) {
+    const cache = state.iconCache[kind];
+    if (cache[key]) return Promise.resolve(cache[key]);
+    const eqx = state.eqx;
+    const bytes = kind === "tpl" ? eqx.tplIcon(key, px) : eqx.symIcon(key, px);
+    if (!bytes || !bytes.length) return Promise.resolve("");
+    const blob = new Blob([bytes], { type: "image/png" });
+    const url = URL.createObjectURL(blob);
+    cache[key] = url;
+    return Promise.resolve(url);
+  }
+
+  function buildSelects() {
+    const tplSel = $("selTpl");
+    const symSel = $("selSym");
+    tplSel.innerHTML = "";
+    symSel.innerHTML = "";
+    state.meta.tplCats.forEach((c, i) => {
+      const o = document.createElement("option");
+      o.value = String(i);
+      o.textContent = c.name;
+      tplSel.appendChild(o);
+    });
+    state.meta.symCats.forEach((c, i) => {
+      const o = document.createElement("option");
+      o.value = String(i);
+      o.textContent = c.name;
+      symSel.appendChild(o);
+    });
+    tplSel.value = String(state.tplCat);
+    symSel.value = String(state.symCat);
+    tplSel.addEventListener("change", () => {
+      state.tplCat = Number(tplSel.value);
+      tplSel.blur();
+      renderTplPalette();
+    });
+    symSel.addEventListener("change", () => {
+      state.symCat = Number(symSel.value);
+      symSel.blur();
+      renderSymPalette();
+    });
+  }
+
+  function renderTplPalette() {
+    const box = $("tplPal");
+    box.innerHTML = "";
+    const token = ++state.tplToken;
+    for (const item of state.meta.tplCats[state.tplCat].items) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "icon-btn tpl";
+      btn.title = item.tip + "：" + (TPL_SNIPPETS[item.id] || "").replace(CURSOR_MARK, "");
+      btn.dataset.tpl = item.id;
+      btn.addEventListener("click", () => {
+        const sn = tplSnippet(item.id);
+        if (!sn) return;
+        insertIntoSource(sn.text, sn.caret);
+      });
+      box.appendChild(btn);
+      iconUrl("tpl", item.id, 34).then((url) => {
+        if (!url || token !== state.tplToken) return;
+        const im = document.createElement("img");
+        im.src = url;
+        im.alt = item.tip;
+        btn.appendChild(im);
+      });
+    }
+  }
+
+  function renderSymPalette() {
+    const box = $("symPal");
+    box.innerHTML = "";
+    for (const ch of Array.from(state.meta.symCats[state.symCat].symbols)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "icon-btn sym";
+      const cmd = SYM_LATEX[ch] || ch;
+      btn.title = "插入 " + cmd + "（" + ch + "）";
+      btn.dataset.sym = ch;
+      btn.addEventListener("click", () => {
+        insertIntoSource(cmd);
+      });
+      box.appendChild(btn);
+      iconUrl("sym", ch, 26).then((url) => {
+        if (!url) return;
+        const im = document.createElement("img");
+        im.src = url;
+        im.alt = ch;
+        btn.appendChild(im);
+      });
+    }
+  }
+
+  // ---------- 预览 ----------
+
+  function updateChrome() {
+    $("lblFont").textContent = Math.round(state.fontSize) + " pt";
+    $("lblZoom").textContent = Math.round(state.zoom * 100) + "%";
+    $("btnInline").classList.toggle("active", !state.display);
+    $("btnDisplay").classList.toggle("active", state.display);
+    $("lblMode").textContent = state.display ? "行间" : "行内";
+    const tex = getSource();
+    const n = Array.from(tex).length;
+    $("lblStatus").textContent =
+      "字号 " + Math.round(state.fontSize) + " pt · " + (state.display ? "行间公式" : "行内公式") + " · 缩放 " + Math.round(state.zoom * 100) + "%";
+    $("lblSource").textContent = n ? n + " 字符" : "";
+    $("lblSource").title = tex;
+  }
+
+  function updateOk() {
+    const ok = $("btnOk");
+    if (ok) ok.disabled = !!state.committing || !state.valid;
+  }
+
+  function showError(msg, warn) {
+    const el = $("editorError");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.hidden = !msg;
+    el.classList.toggle("warn", !!warn && !!msg);
+  }
+
+  function hidePreview(title) {
+    const img = $("previewImg");
+    img.hidden = true;
+    img.removeAttribute("src");
+    if (state.previewUrl) {
+      URL.revokeObjectURL(state.previewUrl);
+      state.previewUrl = null;
+    }
+    const box = $("previewEmpty");
+    box.hidden = false;
+    const t = $("emptyTitle");
+    const ex = $("examples");
+    if (title) {
+      t.textContent = title;
+      if (ex) ex.hidden = true;
+    } else {
+      t.textContent = "在上方输入 LaTeX，或点「模板」里的图标拼一个";
+      if (ex) ex.hidden = false;
+    }
+  }
+
+  let refreshSeq = 0;
+  let refreshTimer = 0;
+  function scheduleRefresh(delay) {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(refresh, delay == null ? 120 : delay);
+  }
+
+  async function refresh() {
+    const eqx = state.eqx;
+    if (!eqx) return;
+    const seq = ++refreshSeq;
+    updateChrome();
+    const v = validateSource(getSource());
+    state.norm = v.norm;
+    if (v.error) {
+      state.valid = false;
+      showError(v.error, false);
+      hidePreview("源码有误，修正后这里恢复预览");
+      updateOk();
+      return;
+    }
+    if (!v.norm) {
+      state.valid = false;
+      showError("", false);
+      hidePreview();
+      updateOk();
+      return;
+    }
+    let png;
+    try {
+      png = eqx.renderLatex(v.norm, 56 * state.zoom, state.display);
+    } catch (e) {
+      state.valid = false;
+      showError("渲染失败：" + (e && e.message ? e.message : e), false);
+      hidePreview("渲染失败，请检查源码");
+      updateOk();
+      return;
+    }
+    if (!png || png.length < 33) {
+      state.valid = false;
+      showError("当前源码渲染结果为空，请检查内容", false);
+      hidePreview("没有可显示的内容，请检查源码");
+      updateOk();
+      return;
+    }
+    let loaded;
+    try {
+      loaded = await loadImageBytes(png);
+    } catch (e) {
+      state.valid = false;
+      showError("预览生成失败：" + (e && e.message ? e.message : e), false);
+      hidePreview("预览生成失败");
+      updateOk();
+      return;
+    }
+    if (seq !== refreshSeq) {
+      URL.revokeObjectURL(loaded.url);
+      return;
+    }
+    state.valid = true;
+    showError("", false);
+    updateOk();
+    if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+    state.previewUrl = loaded.url;
+    const img = $("previewImg");
+    img.src = loaded.url;
+    img.hidden = false;
+    $("previewEmpty").hidden = true;
+  }
+
+  // ---------- 导出 / 提交 ----------
+
+  async function exportFormula(norm) {
+    const eqx = state.eqx;
+    const rawPng = eqx.renderLatex(norm, 288, state.display);
+    if (!rawPng || rawPng.length < 33) throw new Error("渲染结果为空，无法写入");
+    // 288px/em 的 PNG，按目标磅值写入 DPI：自然尺寸 = 目标显示尺寸，WPS 插入时无需先撑大再缩回
+    const png = pngWithDpi(rawPng, (288 * 72) / Math.max(5, state.fontSize));
+    const dv = new DataView(png.buffer, png.byteOffset, png.byteLength);
+    const wpx = dv.getUint32(16);
+    const hpx = dv.getUint32(20);
+    const dataUrl = await blobToDataUrl(new Blob([png], { type: "image/png" }));
+    return {
+      latex: norm,
+      display: state.display,
+      fontSize: Math.round(state.fontSize),
+      png,
+      dataUrl,
+      pngWidth: wpx,
+      pngHeight: hpx,
+      widthPt: (wpx / 288) * state.fontSize,
+      heightPt: (hpx / 288) * state.fontSize,
+    };
+  }
+
+  function setBusy(on) {
+    state.committing = on;
+    const ok = $("btnOk");
+    if (ok) {
+      ok.textContent = on ? "写入中…" : "确定";
+      ok.classList.toggle("busy", on);
+    }
+    updateOk();
+    const app = $("app");
+    if (app) app.classList.toggle("busy", on);
+  }
+
+  async function commit() {
+    if (!state.bridge || state.committing) return;
+    // 提交前做一次同步校验（不等 debounce 的预览刷新）
+    const v = validateSource(getSource());
+    if (!v.ok) {
+      state.norm = v.norm;
+      if (v.error) {
+        showError(v.error, false);
+        toast("源码有误，请先按提示修正");
+      } else {
+        toast("请先输入公式源码");
+        showError("", false);
+      }
+      const el = $("src");
+      if (el) el.focus();
+      return;
+    }
+    clearTimeout(refreshTimer);
+    showError("", false);
+    // 先给出即时反馈：按钮变成「写入中…」，编辑区暂时不可点
+    setBusy(true);
+    const wasEditing = state.editingId != null;
+    try {
+      let f;
+      try {
+        f = await exportFormula(v.norm);
+      } catch (e) {
+        showError("导出失败：" + (e && e.message ? e.message : e), false);
+        return;
+      }
+      // 先把 PNG 传到本地服务（不碰文档、不改变选区）再写回文档，避免选中旧图后长时间等待造成顿挫
+      if (state.bridge.prepareFormula) {
+        try { await state.bridge.prepareFormula(f); } catch (e) {}
+      }
+      let res;
+      if (wasEditing) res = await state.bridge.replaceFormula(state.editingId, f);
+      else res = await state.bridge.insertFormula(f);
+      if (res && res.ok) {
+        // 插入成功后也记住这个 shape / 条目，后续再点确定走替换，不会重复插入
+        if (res.id != null) state.editingId = res.id;
+        state.baselineKey = keyOfMeta(f);
+        state.ignoreKey = null;
+        toast(wasEditing ? "已写入公式（更新）" : "已写入公式");
+        if (res.warning) setTimeout(() => toast(res.warning), 1800);
+        if (state.mock) renderMockDoc();
+      } else {
+        const m = (res && res.message) || "未知错误";
+        showError("写入失败：" + m, false);
+        toast("写入失败：" + m);
+        console.error("commit failed:", res);
+      }
+    } catch (e) {
+      showError("写入失败：" + (e && e.message ? e.message : e), false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function cancel() {
+    resetEditor();
+    toast("已取消（清空为新建公式）");
+  }
+
+  /** 清空编辑器；keepIgnore=true 时忽略当前选中的公式（清空/取消后不要把刚放弃的公式又自动载入） */
+  function resetEditor(keepIgnore) {
+    if (keepIgnore !== false) {
+      state.suppressPoll = true;
+    } else {
+      state.ignoreKey = null;
+      state.suppressPoll = false;
+    }
+    state.display = false;
+    state.editingId = null;
+    state.editingShape = null;
+    if (state.bridge) state.bridge.editingShape = null;
+    state.baselineKey = null;
+    setSource("");
+    refresh();
+  }
+
+  function loadFormula(f) {
+    state.display = !!f.display;
+    if (f.fontSize) state.fontSize = Number(f.fontSize) || 12;
+    state.editingId = f.id != null ? f.id : null;
+    if (f.shape && state.bridge) state.bridge.editingShape = f.shape;
+    state.editingShape = f.shape || null;
+    state.baselineKey = keyOfMeta({ latex: String(f.latex || ""), fontSize: state.fontSize, display: state.display });
+    state.ignoreKey = null;
+    state.suppressPoll = false;
+    setSource(String(f.latex || ""));
+    clearTimeout(refreshTimer);
+    refresh();
+  }
+  window.__loadFormula = loadFormula;
+
+  // ---------- 跟随选区：点/选中文档里的公式图片 → 自动回填源码；点正文 → 复位新建 ----------
+
+  function detachToBlank() {
+    state.editingId = null;
+    state.editingShape = null;
+    if (state.bridge) state.bridge.editingShape = null;
+    state.baselineKey = null;
+    state.ignoreKey = null;
+    state.suppressPoll = false;
+    state.display = false;
+    setSource("");
+    clearTimeout(refreshTimer);
+    refresh();
+  }
+
+  async function pollSelection() {
+    if (!state.bridge || state.mock || state.pollBusy || state.committing || !state.eqx) return;
+    state.pollBusy = true;
+    try {
+      const sel = await state.bridge.getSelectedFormula();
+      if (!sel) {
+        state.ignoreKey = null;
+        state.suppressPoll = false;
+        // 光标回到正文：若编辑器还挂着旧公式且没有未保存改动，就切回「新建公式」，
+        // 这样直接输入再点确定 = 在光标处插入，而不是替换刚才那张公式。
+        if ((state.editingId !== null || state.baselineKey !== null) && !isDirty()) {
+          detachToBlank();
+          toast("已切回新建公式（光标在正文中）");
+        }
+        return;
+      }
+      const key = keyOfMeta(sel);
+      if (state.suppressPoll) {
+        state.suppressPoll = false;
+        state.ignoreKey = key;
+        return;
+      }
+      if (key === state.ignoreKey) return;
+      state.ignoreKey = null;
+      if (key === state.baselineKey) return; // 正在编辑的就是这条
+      // 选区里含多个公式（如拖选整段）时不猜，保留当前编辑内容
+      if ((sel.selCount || 1) > 1) return;
+      if (isDirty()) return; // 有未保存改动：不覆盖
+      loadFormula({ ...sel, id: sel.id != null ? sel.id : "wps-selection" });
+      toast("已载入选中的公式，修改后点「确定」原地更新");
+    } catch (e) {
+      // 轮询失败忽略（文档关闭、模态对话框等）
+    } finally {
+      state.pollBusy = false;
+    }
+  }
+
+  // ---------- 模拟文档 ----------
+
+  function renderMockDoc() {
+    if (!state.mock) return;
+    const box = $("mockList");
+    box.innerHTML = "";
+    $("mockCount").textContent = state.mock.items.length ? "（" + state.mock.items.length + " 个公式）" : "（空）";
+    if (!state.mock.items.length) {
+      const s = document.createElement("span");
+      s.className = "empty-tip";
+      s.textContent = "点上方「确定」把公式插入这里（模拟 WPS 文档里的公式图片 + alt 标记）";
+      box.appendChild(s);
+      return;
+    }
+    for (const it of state.mock.items) {
+      const div = document.createElement("span");
+      div.className = "formula-item" + (state.editingId === it.id ? " selected" : "");
+      div.dataset.id = String(it.id);
+      const img = document.createElement("img");
+      img.src = it.dataUrl;
+      img.alt = it.latex;
+      img.title = it.latex + "（点击载入编辑）";
+      img.style.height = Math.max(14, Math.round(it.heightPt)) + "px";
+      div.appendChild(img);
+      div.addEventListener("click", () => {
+        loadFormula({ latex: it.latex, fontSize: it.fontSize, display: it.display, id: it.id });
+        renderMockDoc();
+        toast("已载入公式，修改后点「确定」原地更新");
+      });
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "del";
+      del.textContent = "×";
+      del.title = "删除";
+      del.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        state.mock.remove(it.id);
+        if (state.editingId === it.id) resetEditor();
+        renderMockDoc();
+      });
+      div.appendChild(del);
+      box.appendChild(div);
+    }
+  }
+
+  // ---------- 事件绑定 ----------
+
+  function setPalTab(tab) {
+    state.palTab = tab === "sym" ? "sym" : "tpl";
+    const isSym = state.palTab === "sym";
+    $("tabTpl").classList.toggle("active", !isSym);
+    $("tabSym").classList.toggle("active", isSym);
+    $("selTpl").hidden = isSym;
+    $("selSym").hidden = !isSym;
+    $("tplPal").hidden = isSym;
+    $("symPal").hidden = !isSym;
+  }
+
+  function bindPaletteTabs() {
+    $("tabTpl").addEventListener("click", () => {
+      $("tabTpl").blur();
+      setPalTab("tpl");
+    });
+    $("tabSym").addEventListener("click", () => {
+      $("tabSym").blur();
+      setPalTab("sym");
+    });
+  }
+
+  function bindExamples() {
+    const box = $("examples");
+    if (!box) return;
+    box.addEventListener("click", (ev) => {
+      const b = ev.target && ev.target.closest ? ev.target.closest(".ex-chip") : null;
+      if (!b) return;
+      const tex = b.getAttribute("data-tex") || "";
+      setSource(tex);
+      const el = $("src");
+      el.focus();
+      el.setSelectionRange(tex.length, tex.length);
+      updateChrome();
+      refresh();
+      toast("已填入示例，可直接改或点「确定」写入 WPS");
+    });
+  }
+
+  function bindToolbar() {
+    const bind = (id, fn) => {
+      const el = $(id);
+      el.addEventListener("click", () => {
+        if (state.committing) return;
+        el.blur();
+        fn();
+      });
+    };
+    bind("btnOk", commit);
+    bind("btnCancel", cancel);
+    bind("btnClear", () => {
+      setSource("");
+      updateChrome();
+      scheduleRefresh(0);
+    });
+    bind("btnInline", () => {
+      if (state.display) {
+        state.display = false;
+        refresh();
+      }
+    });
+    bind("btnDisplay", () => {
+      if (!state.display) {
+        state.display = true;
+        refresh();
+      }
+    });
+    bind("btnFontDown", () => {
+      state.fontSize = Math.max(5, state.fontSize - 1);
+      updateChrome();
+    });
+    bind("btnFontUp", () => {
+      state.fontSize = Math.min(96, state.fontSize + 1);
+      updateChrome();
+    });
+    bind("btnZoomDown", () => {
+      state.zoom = Math.max(0.4, state.zoom / 1.2);
+      refresh();
+    });
+    bind("btnZoomUp", () => {
+      state.zoom = Math.min(3.0, state.zoom * 1.2);
+      refresh();
+    });
+    bind("btnNew", () => {
+      resetEditor(true);
+      renderMockDoc();
+    });
+  }
+
+  function bindSource() {
+    const el = $("src");
+    el.addEventListener("input", () => {
+      updateChrome();
+      scheduleRefresh(120);
+    });
+    el.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        commit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        el.blur();
+      }
+    });
+  }
+
+  function isTypingTarget(t) {
+    if (!t) return false;
+    const tag = t.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t.isContentEditable;
+  }
+
+  function bindKeyboard() {
+    window.addEventListener("keydown", (e) => {
+      if (state.committing) return;
+      if (isTypingTarget(e.target)) return; // 源码框内由 textarea 自己处理（Ctrl+Enter 提交）
+      if (e.target && e.target.tagName === "BUTTON" && (e.key === "Enter" || e.key === " ")) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commit();
+      }
+    });
+  }
+
+  // ---------- 启动 ----------
+
+  async function init() {
+    try {
+      const eqx = await window.Eqx.load("wasm/eqx_wasm.wasm");
+      state.eqx = eqx;
+      state.meta = eqx.meta();
+      buildSelects();
+      renderTplPalette();
+      renderSymPalette();
+      bindPaletteTabs();
+      bindExamples();
+      bindToolbar();
+      bindSource();
+      bindKeyboard();
+      setPalTab("tpl");
+
+      const params = new URLSearchParams(location.search);
+      const inWps = typeof window.wps !== "undefined" && window.wps && typeof window.wps.WpsApplication === "function";
+      if (params.get("mock") === "1" || !inWps) {
+        state.mock = new FormulaBridges.MockBridge(renderMockDoc);
+        state.bridge = state.mock;
+        $("mockDoc").hidden = false;
+        $("subtitle").textContent = "本地模拟模式（未在 WPS 中运行）";
+      } else {
+        state.bridge = new FormulaBridges.WpsBridge();
+        $("mockDoc").hidden = true;
+        const b = state.bridge;
+        $("subtitle").textContent = "WPS加载项" + (b.doc ? "·已连文档" : "·未连文档");
+        $("subtitle").title = "Application:" + (!!b.app) + " doc:" + (!!b.doc);
+      }
+
+      if (state.bridge.getSelectedFormula) {
+        try {
+          const sel = await state.bridge.getSelectedFormula();
+          if (sel) loadFormula({ ...sel, id: sel.id != null ? sel.id : null });
+        } catch (e) {}
+      }
+
+      updateChrome();
+      await refresh();
+      renderMockDoc();
+      if (!state.mock) setInterval(pollSelection, 250);
+      window.__formulaReady = true;
+    } catch (e) {
+      console.error(e);
+      showError("初始化失败：" + (e && e.message ? e.message : e), false);
+    }
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();

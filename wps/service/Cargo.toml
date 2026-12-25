@@ -1,0 +1,6 @@
+[package]
+name = "mathcraft-service"
+version = "1.2.0"
+edition = "2021"
+
+[dependencies]

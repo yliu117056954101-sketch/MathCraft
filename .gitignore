@@ -1,0 +1,24 @@
+# ---------- 构建产物 ----------
+/target/
+**/target/
+*.pdb
+*.d
+wps/addon/wasm/*.wasm
+wps/installer/payload/addon/
+wps/installer/payload/*-service.exe
+
+# ---------- 发布包 / 运行产物 / 日志 ----------
+/release/
+/shots/
+*.log
+*.tmp
+publish.xml
+dev_build/
+engine/out/
+
+# ---------- 依赖 / 缓存 ----------
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

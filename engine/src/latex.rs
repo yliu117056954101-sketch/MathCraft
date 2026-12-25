@@ -1,0 +1,606 @@
+//! LaTeX 子集解析器（P0）。
+//! 支持：字母/数字/运算符、\frac、\sqrt[n]、^、_、\left...\right、\text、常见希腊字母与符号命令、
+//! 间距命令、大运算符（\sum \prod \int \oint）、函数名（\sin \cos \lim ...）。
+
+use crate::ast::Node;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Cmd(String),
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Sup,
+    Sub,
+    Amp,
+    Char(char),
+}
+
+fn tokenize(src: &str) -> Vec<Tok> {
+    let mut out = Vec::new();
+    let mut it = src.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => {
+                let mut name = String::new();
+                while let Some(&n) = it.peek() {
+                    if n.is_ascii_alphabetic() {
+                        name.push(n);
+                        it.next();
+                    } else {
+                        break;
+                    }
+                }
+                if name.is_empty() {
+                    if let Some(&n) = it.peek() {
+                        name.push(n);
+                        it.next();
+                    }
+                }
+                out.push(Tok::Cmd(name));
+            }
+            '{' => out.push(Tok::LBrace),
+            '}' => out.push(Tok::RBrace),
+            '[' => out.push(Tok::LBracket),
+            ']' => out.push(Tok::RBracket),
+            '^' => out.push(Tok::Sup),
+            '_' => out.push(Tok::Sub),
+            '&' => out.push(Tok::Amp),
+            ' ' | '\r' | '\n' | '\t' => {}
+            _ => out.push(Tok::Char(c)),
+        }
+    }
+    out
+}
+
+pub struct Parser {
+    toks: Vec<Tok>,
+    pos: usize,
+}
+
+impl Parser {
+    pub fn new(src: &str) -> Self {
+        Parser { toks: tokenize(src), pos: 0 }
+    }
+
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+
+    fn next(&mut self) -> Option<Tok> {
+        let t = self.toks.get(self.pos).cloned();
+        if t.is_some() {
+            self.pos += 1;
+        }
+        t
+    }
+
+    /// 解析到遇到 \right 或结尾（不消费 \right）
+    fn parse_seq(&mut self, stop_right: bool) -> Vec<Node> {
+        let mut items = Vec::new();
+        while let Some(t) = self.peek().cloned() {
+            match &t {
+                Tok::RBrace => break,
+                Tok::Cmd(c) if c == "right" => {
+                    if stop_right {
+                        break;
+                    }
+                    // 不配对的 \right：跳过
+                    self.next();
+                    continue;
+                }
+                Tok::Sup | Tok::Sub => {
+                    // 没有基的上下标：忽略符号本身
+                    self.next();
+                    continue;
+                }
+                _ => {}
+            }
+            if let Some(node) = self.parse_scripted() {
+                items.push(node);
+            }
+        }
+        items
+    }
+
+    /// 一个原子 + 可选上下标
+    fn parse_scripted(&mut self) -> Option<Node> {
+        let mut base = self.parse_atom()?;
+        let mut sub: Option<Box<Node>> = None;
+        let mut sup: Option<Box<Node>> = None;
+        loop {
+            match self.peek() {
+                Some(Tok::Sup) => {
+                    self.next();
+                    let n = self.parse_arg();
+                    sup = Some(Box::new(n));
+                }
+                Some(Tok::Sub) => {
+                    self.next();
+                    let n = self.parse_arg();
+                    sub = Some(Box::new(n));
+                }
+                _ => break,
+            }
+        }
+        // \overbrace{X}^{a} / \underbrace{X}_{b}：上下标挂成花括号外侧标注
+        if let Node::Brace { label, over, .. } = &mut base {
+            if label.is_none() {
+                let take = if *over { sup.take() } else { sub.take() };
+                *label = take;
+            }
+        }
+        if sub.is_none() && sup.is_none() {
+            return Some(base);
+        }
+        // 空底数 + 后续原子 = 左侧上下标 prescript（{}^{a}_{b} X，同位素/张量写法）
+        if matches!(&base, Node::Row(v) if v.is_empty()) && self.next_is_base() {
+            if let Some(real) = self.parse_atom() {
+                return Some(Node::Prescript { base: Box::new(real), sub, sup });
+            }
+        }
+        Some(Node::Script { base: Box::new(base), sub, sup })
+    }
+
+    /// 空底数上下标之后是否还跟着另一个原子（决定按 prescript 还是空底 Script 处理）
+    fn next_is_base(&self) -> bool {
+        match self.peek() {
+            None
+            | Some(Tok::RBrace)
+            | Some(Tok::RBracket)
+            | Some(Tok::Amp)
+            | Some(Tok::Sup)
+            | Some(Tok::Sub) => false,
+            Some(Tok::Cmd(c)) if matches!(c.as_str(), "right" | "end" | "\\") => false,
+            _ => true,
+        }
+    }
+
+    /// 解析一个参数：花括号组或单个原子
+    fn parse_arg(&mut self) -> Node {
+        match self.peek() {
+            Some(Tok::LBrace) => {
+                self.next();
+                let items = self.parse_seq(false);
+                if matches!(self.peek(), Some(Tok::RBrace)) {
+                    self.next();
+                }
+                Node::Row(items)
+            }
+            _ => self.parse_atom().unwrap_or(Node::Row(vec![])),
+        }
+    }
+
+    fn parse_raw_group(&mut self) -> String {
+        // 消费 { 后，原样读取到配对的 }（保留 LaTeX 原文里的字符）
+        let mut depth = 0usize;
+        let mut s = String::new();
+        while let Some(t) = self.next() {
+            match t {
+                Tok::LBrace => {
+                    depth += 1;
+                    s.push('{');
+                }
+                Tok::RBrace => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    s.push('}');
+                }
+                Tok::Char(c) => s.push(c),
+                Tok::Cmd(c) => {
+                    s.push('\\');
+                    s.push_str(&c);
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn parse_delim(&mut self) -> String {
+        match self.next() {
+            Some(Tok::Char(c)) => match c {
+                '.' => String::new(),
+                _ => c.to_string(),
+            },
+            Some(Tok::Cmd(c)) => match c.as_str() {
+                "{" => "{".into(),
+                "}" => "}".into(),
+                "|" => "‖".into(),
+                "lbrace" => "{".into(),
+                "rbrace" => "}".into(),
+                "langle" => "⟨".into(),
+                "rangle" => "⟩".into(),
+                "vert" => "|".into(),
+                "Vert" => "‖".into(),
+                "lfloor" => "⌊".into(),
+                "rfloor" => "⌋".into(),
+                "lceil" => "⌈".into(),
+                "rceil" => "⌉".into(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        }
+    }
+
+    /// 解析 \begin{env} ... \end{env}（矩阵 / cases / aligned）
+    fn parse_env(&mut self, env: &str) -> Node {
+        let mut rows: Vec<Vec<Node>> = Vec::new();
+        let mut cur_row: Vec<Node> = Vec::new();
+        let mut cur_cell: Vec<Node> = Vec::new();
+        loop {
+            match self.peek().cloned() {
+                None => break,
+                Some(Tok::Amp) => {
+                    self.next();
+                    cur_row.push(Node::Row(std::mem::take(&mut cur_cell)));
+                }
+                Some(Tok::Cmd(c)) if c == "\\" => {
+                    self.next();
+                    cur_row.push(Node::Row(std::mem::take(&mut cur_cell)));
+                    rows.push(std::mem::take(&mut cur_row));
+                }
+                Some(Tok::Cmd(c)) if c == "end" => {
+                    self.next();
+                    if matches!(self.peek(), Some(Tok::LBrace)) {
+                        self.next();
+                        let _ = self.parse_raw_group();
+                    }
+                    break;
+                }
+                _ => {
+                    if let Some(n) = self.parse_scripted() {
+                        cur_cell.push(n);
+                    }
+                }
+            }
+        }
+        if !cur_cell.is_empty() || !cur_row.is_empty() {
+            cur_row.push(Node::Row(cur_cell));
+            rows.push(cur_row);
+        }
+        // 去掉只含空白的末尾空行
+        while let Some(last) = rows.last() {
+            if last.len() == 1 && matches!(&last[0], Node::Row(v) if v.is_empty()) {
+                rows.pop();
+            } else {
+                break;
+            }
+        }
+        let aligned = matches!(env, "aligned" | "align" | "align*" | "array");
+        let (left, right): (&str, &str) = match env {
+            "pmatrix" => ("(", ")"),
+            "bmatrix" => ("[", "]"),
+            "Bmatrix" => ("{", "}"),
+            "vmatrix" => ("|", "|"),
+            "Vmatrix" => ("‖", "‖"),
+            "cases" => ("{", ""),
+            _ => ("", ""),
+        };
+        Node::Matrix {
+            rows,
+            left: left.to_string(),
+            right: right.to_string(),
+            aligned,
+            cases: env == "cases",
+        }
+    }
+
+    fn parse_atom(&mut self) -> Option<Node> {
+        let t = self.next()?;
+        match t {
+            Tok::LBrace => {
+                let items = self.parse_seq(false);
+                if matches!(self.peek(), Some(Tok::RBrace)) {
+                    self.next();
+                }
+                Some(Node::Row(items))
+            }
+            Tok::Char(c) => {
+                // 每个普通字符单独成原子，便于排版层按 TeX 原子类加间距
+                Some(Node::Sym(c.to_string()))
+            }
+            Tok::Cmd(cmd) => self.parse_command(&cmd),
+            Tok::LBracket => Some(Node::Char_unused_or_sym('[')),
+            Tok::RBracket => Some(Node::Sym("]".into())),
+            _ => None,
+        }
+    }
+
+    fn parse_command(&mut self, cmd: &str) -> Option<Node> {
+        match cmd {
+            "frac" | "dfrac" | "tfrac" => {
+                let num = self.parse_arg();
+                let den = self.parse_arg();
+                Some(Node::Frac { num: Box::new(num), den: Box::new(den) })
+            }
+            "binom" | "dbinom" | "tbinom" => {
+                let num = self.parse_arg();
+                let den = self.parse_arg();
+                Some(Node::Binom { num: Box::new(num), den: Box::new(den) })
+            }
+            "overrightarrow" | "overleftarrow" | "overleftrightarrow" => {
+                let base = self.parse_arg();
+                Some(Node::Arrow {
+                    base: Box::new(base),
+                    above: None,
+                    below: None,
+                    left: cmd != "overrightarrow",
+                })
+            }
+            "xrightarrow" | "xleftarrow" => {
+                let mut below: Option<Box<Node>> = None;
+                if matches!(self.peek(), Some(Tok::LBracket)) {
+                    self.next();
+                    let mut items = Vec::new();
+                    while let Some(t) = self.peek().cloned() {
+                        if t == Tok::RBracket {
+                            self.next();
+                            break;
+                        }
+                        if let Some(n) = self.parse_scripted() {
+                            items.push(n);
+                        }
+                    }
+                    below = Some(Box::new(Node::Row(items)));
+                }
+                let above = self.parse_arg();
+                Some(Node::Arrow {
+                    base: Box::new(Node::Row(Vec::new())),
+                    above: Some(Box::new(above)),
+                    below,
+                    left: cmd == "xleftarrow",
+                })
+            }
+            "sqrt" => {
+                let mut degree = None;
+                if matches!(self.peek(), Some(Tok::LBracket)) {
+                    self.next();
+                    let mut items = Vec::new();
+                    while let Some(t) = self.peek().cloned() {
+                        if t == Tok::RBracket {
+                            self.next();
+                            break;
+                        }
+                        if let Some(n) = self.parse_scripted() {
+                            items.push(n);
+                        }
+                    }
+                    degree = Some(Box::new(Node::Row(items)));
+                }
+                let radicand = self.parse_arg();
+                Some(Node::Sqrt { radicand: Box::new(radicand), degree })
+            }
+            "left" => {
+                let ld = self.parse_delim();
+                let items = self.parse_seq(true);
+                // 消费 \right 与其定界符
+                if let Some(Tok::Cmd(c)) = self.peek().cloned() {
+                    if c == "right" {
+                        self.next();
+                    }
+                }
+                let rd = self.parse_delim();
+                Some(Node::Delim { left: ld, right: rd, inner: Box::new(Node::Row(items)) })
+            }
+            "begin" => {
+                let env = if matches!(self.peek(), Some(Tok::LBrace)) {
+                    self.next();
+                    self.parse_raw_group()
+                } else {
+                    String::new()
+                };
+                Some(self.parse_env(&env))
+            }
+            "end" => {
+                // 不配对的 \end：吞掉 {env}
+                if matches!(self.peek(), Some(Tok::LBrace)) {
+                    self.next();
+                    let _ = self.parse_raw_group();
+                }
+                None
+            }
+            "text" | "mathrm" | "operatorname" | "textrm" => {
+                if matches!(self.peek(), Some(Tok::LBrace)) {
+                    self.next();
+                    let s = self.parse_raw_group();
+                    if cmd == "mathrm" {
+                        Some(Node::Sym(s))
+                    } else {
+                        Some(Node::Text(s))
+                    }
+                } else {
+                    None
+                }
+            }
+            "," => Some(Node::Space(3.0 / 18.0)),
+            ":" | ">" => Some(Node::Space(4.0 / 18.0)),
+            ";" => Some(Node::Space(5.0 / 18.0)),
+            "!" => Some(Node::Space(-3.0 / 18.0)),
+            " " => Some(Node::Space(0.25)),
+            "quad" => Some(Node::Space(1.0)),
+            "qquad" => Some(Node::Space(2.0)),
+            "limits" | "nolimits" | "displaystyle" | "textstyle" => None,
+            _ if crate::ast::AccentKind::from_command(cmd).is_some() => {
+                let kind = crate::ast::AccentKind::from_command(cmd).unwrap();
+                let base = self.parse_arg();
+                Some(Node::Accent { base: Box::new(base), kind })
+            }
+            "overline" | "underline" => {
+                let base = self.parse_arg();
+                Some(Node::Overline { base: Box::new(base), under: cmd == "underline" })
+            }
+            "overbrace" | "underbrace" => {
+                let base = self.parse_arg();
+                Some(Node::Brace { base: Box::new(base), label: None, over: cmd == "overbrace" })
+            }
+            _ => {
+                if let Some(u) = command_upright(cmd) {
+                    return Some(Node::Upright(u.to_string()));
+                }
+                if let Some(s) = command_symbol(cmd) {
+                    return Some(Node::Sym(s.to_string()));
+                }
+                // 未知命令：按正体文本输出命令名，便于发现缺项
+                Some(Node::Upright(format!("\\{cmd}")))
+            }
+        }
+    }
+}
+
+impl Node {
+    // 小工具：解析 `[` 这种出现在参数位置的字符
+    #[allow(non_snake_case)]
+    fn Char_unused_or_sym(c: char) -> Node {
+        Node::Sym(c.to_string())
+    }
+}
+
+fn command_upright(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "sin" => "sin",
+        "cos" => "cos",
+        "tan" => "tan",
+        "cot" => "cot",
+        "sec" => "sec",
+        "csc" => "csc",
+        "arcsin" => "arcsin",
+        "arccos" => "arccos",
+        "arctan" => "arctan",
+        "sinh" => "sinh",
+        "cosh" => "cosh",
+        "tanh" => "tanh",
+        "log" => "log",
+        "ln" => "ln",
+        "lg" => "lg",
+        "exp" => "exp",
+        "lim" => "lim",
+        "max" => "max",
+        "min" => "min",
+        "sup" => "sup",
+        "inf" => "inf",
+        "det" => "det",
+        "gcd" => "gcd",
+        "bmod" | "mod" => "mod",
+        "deg" => "deg",
+        "dim" => "dim",
+        "ker" => "ker",
+        "Pr" => "Pr",
+        _ => return None,
+    })
+}
+
+fn command_symbol(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        // 希腊字母（小写）
+        "alpha" => "α",
+        "beta" => "β",
+        "gamma" => "γ",
+        "delta" => "δ",
+        "epsilon" => "ϵ",
+        "varepsilon" => "ε",
+        "zeta" => "ζ",
+        "eta" => "η",
+        "theta" => "θ",
+        "vartheta" => "ϑ",
+        "iota" => "ι",
+        "kappa" => "κ",
+        "lambda" => "λ",
+        "mu" => "μ",
+        "nu" => "ν",
+        "xi" => "ξ",
+        "pi" => "π",
+        "varpi" => "ϖ",
+        "rho" => "ρ",
+        "varrho" => "ϱ",
+        "sigma" => "σ",
+        "varsigma" => "ς",
+        "tau" => "τ",
+        "upsilon" => "υ",
+        "phi" => "ϕ",
+        "varphi" => "φ",
+        "chi" => "χ",
+        "psi" => "ψ",
+        "omega" => "ω",
+        // 大写希腊
+        "Gamma" => "Γ",
+        "Delta" => "Δ",
+        "Theta" => "Θ",
+        "Lambda" => "Λ",
+        "Xi" => "Ξ",
+        "Pi" => "Π",
+        "Sigma" => "Σ",
+        "Upsilon" => "Υ",
+        "Phi" => "Φ",
+        "Psi" => "Ψ",
+        "Omega" => "Ω",
+        // 运算符与关系
+        "pm" => "±",
+        "mp" => "∓",
+        "times" => "×",
+        "div" => "÷",
+        "cdot" => "⋅",
+        "circ" => "∘",
+        "le" | "leq" => "≤",
+        "ge" | "geq" => "≥",
+        "ne" | "neq" => "≠",
+        "approx" => "≈",
+        "equiv" => "≡",
+        "sim" => "∼",
+        "propto" => "∝",
+        "infty" => "∞",
+        "partial" => "∂",
+        "nabla" => "∇",
+        "to" | "rightarrow" => "→",
+        "leftarrow" => "←",
+        "Rightarrow" => "⇒",
+        "Leftarrow" => "⇐",
+        "Leftrightarrow" => "⇔",
+        "leftrightarrow" => "↔",
+        "in" => "∈",
+        "notin" => "∉",
+        "subset" => "⊂",
+        "subseteq" => "⊆",
+        "cup" => "∪",
+        "cap" => "∩",
+        "emptyset" => "∅",
+        "forall" => "∀",
+        "exists" => "∃",
+        "cdotp" => "⋅",
+        "ast" => "∗",
+        "prime" => "′",
+        "ldots" | "dots" => "…",
+        "cdots" => "⋯",
+        "vdots" => "⋮",
+        "ddots" => "⋱",
+        "angle" => "∠",
+        "perp" => "⊥",
+        "parallel" => "∥",
+        "mid" => "∣",
+        "langle" => "⟨",
+        "rangle" => "⟩",
+        // 大运算符
+        "sum" => "∑",
+        "prod" => "∏",
+        "coprod" => "∐",
+        "int" => "∫",
+        "iint" => "∬",
+        "iiint" => "∭",
+        "oint" => "∮",
+        "bigcup" => "⋃",
+        "bigcap" => "⋂",
+        "bigvee" => "⋁",
+        "bigwedge" => "⋀",
+        _ => return None,
+    })
+}
+
+/// 把 LaTeX 解析为 AST；遇到无法识别的命令不报错，而是原样作为正体文本保留。
+pub fn parse_latex(src: &str) -> Node {
+    let mut p = Parser::new(src);
+    let items = p.parse_seq(false);
+    Node::Row(items)
+}

@@ -1,0 +1,12 @@
+[
+  { "name": "quad", "display": true, "tex": "x=\\frac{-b\\pm\\sqrt{b^{2}-4ac}}{2a}" },
+  { "name": "euler", "display": true, "tex": "e^{i\\pi}+1=0" },
+  { "name": "gauss", "display": true, "tex": "\\int_{-\\infty}^{\\infty}e^{-x^{2}}\\,dx=\\sqrt{\\pi}" },
+  { "name": "taylor", "display": true, "tex": "e^{x}=\\sum_{n=0}^{\\infty}\\frac{x^{n}}{n!}" },
+  { "name": "matrix", "display": true, "tex": "A=\\begin{pmatrix}a & b\\\\c & d\\end{pmatrix},\\quad \\det A=ad-bc" },
+  { "name": "cases", "display": true, "tex": "f(x)=\\begin{cases}x^{2} & x\\geq 0\\\\-x & x<0\\end{cases}" },
+  { "name": "limits", "display": true, "tex": "\\lim_{x\\to 0}\\frac{\\sin x}{x}=1" },
+  { "name": "nested", "display": true, "tex": "\\frac{1}{1+\\frac{1}{x}}+\\sqrt[3]{x^{2}+y^{2}}" },
+  { "name": "delim", "display": true, "tex": "\\left(\\frac{a}{b}\\right)^{2}+\\left[\\sqrt{n}\\right]" },
+  { "name": "binom", "display": true, "tex": "\\left(\\frac{x}{y}\\right) + \\alpha+\\beta=\\gamma" }
+]

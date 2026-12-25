@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <defs>
+    <style type="text/css">
+      .skinbaseDark{opacity:0.8;fill-rule:evenodd;}
+      .skinthemeDark{fill:#5789d9;}
+    </style>
+  </defs>
+  <title>公式编辑器</title>
+  <path class="skinbaseDark" d="M20,1H4A3,3,0,0,0,1,4V20a3,3,0,0,0,3,3H20a3,3,0,0,0,3-3V4A3,3,0,0,0,20,1Zm2,19a2,2,0,0,1-2,2H4a2,2,0,0,1-2-2V4a2,2,0,0,1,2-2H20a2,2,0,0,1,2,2Z"/>
+  <path class="skinthemeDark" d="M10.6,6.1h2.8a1.2,1.2,0,0,1,0,2.4H10.6a1.2,1.2,0,0,1,0-2.4ZM5.2,10.85H18.8a.95.95,0,0,1,0,1.9H5.2a.95.95,0,0,1,0-1.9ZM9.9,15.5h4.2a1.2,1.2,0,0,1,0,2.4H9.9a1.2,1.2,0,0,1,0-2.4Z"/>
+</svg>

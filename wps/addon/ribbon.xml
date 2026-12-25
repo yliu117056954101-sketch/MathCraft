@@ -1,0 +1,11 @@
+<customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui" onLoad="OnAddinLoad">
+  <ribbon startFromScratch="false">
+    <tabs>
+      <tab id="mathcraftTab" label="MathCraft">
+        <group id="mathcraftGroup" label="公式编辑器">
+          <button id="btnOpenFormulaEditor" label="插入/编辑公式" size="large" onAction="OnOpenFormulaEditor" getImage="GetImage" />
+        </group>
+      </tab>
+    </tabs>
+  </ribbon>
+</customUI>
