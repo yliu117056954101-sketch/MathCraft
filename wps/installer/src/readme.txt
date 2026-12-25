@@ -1,5 +1,18 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.4.0 · Windows 64 位 · 离线安装包
+版本 1.4.1 · Windows 64 位 · 离线安装包
+
+1.4.1 更新要点
+  · 修复升级到 1.4.0 后点「更新 / 立即检查」报「网络请求失败（curl 退出码 Some(5)）」、状态一直是
+    「最新 —」的问题：更新检查与下载不再调用外部 curl.exe，改为程序内置的 HTTPS 客户端，
+    并按顺序尝试 直连 → 环境代理（HTTPS_PROXY / ALL_PROXY 等环境变量）→ 系统代理
+    （Windows「Internet 选项」里的代理设置），任一方式能连通即成功；不再受 PATH、curl 配置、
+    宿主终端代理环境的影响
+  · 报错更清楚：全部方式都失败时，面板会列出每种方式各自的原因（例如直连超时、某代理连不上、
+    环境代理变量无法解析）；完整细节同时写入 service.log 便于排查
+  · 修复任务窗格较窄时标题被截成「公式编辑器 · MathCraft …」看不到版本号：版本徽标不再被省略
+    （窄窗格下仍显示 v1.4.1）；鼠标悬停在标题上可看到完整标题
+  · 1.4.0 的自动更新（检查/下载/安装开关）、CLI update、多标签写回修复、系统卸载入口等全部保留
+  · 提醒：1.3.3 及更早版本没有自动更新功能，需先手动安装一次 1.4.1；之后即可自动/一键更新
 
 1.4.0 更新要点
   · 新增自动更新（任务窗格右上角「更新」按钮）：
@@ -13,11 +26,12 @@ MathCraft 公式编辑器 · WPS 文字加载项
   · 更新包从 GitHub Release 下载，核对 SHA256SUMS.txt（缺校验信息则拒绝安装）；设置保存在
     %LOCALAPPDATA%\MathCraft\update.json，下载的安装包在 updates\ 目录
   · 提醒：1.3.3 及更早版本没有自动更新功能，需先手动安装一次 1.4.0；之后即可自动/一键更新
+    （1.4.1 起更新联网改为内置 HTTPS 客户端，不再依赖系统 curl）
 
 1.3.3 更新要点
   · 新增系统卸载入口：Windows「设置 → 应用 → 已安装的应用」中出现「MathCraft 公式编辑器」，
     可直接点卸载（当前用户级，无需管理员）；卸载会停服务、删开机自启、清 publish.xml 条目、删安装目录
-  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.4.0.exe --uninstall 仍可用
+  · 安装目录里的 卸载MathCraft.cmd 与 MathCraft-Setup-1.4.1.exe --uninstall 仍可用
   · 升级安装时自动清理安装目录里旧版本安装器副本（MathCraft-Setup-1.x.exe），不再越攒越多
 
 1.3.2 更新要点
@@ -50,7 +64,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 
 1.2.0 更新要点
   · 软件更名为 MathCraft：安装目录 %LOCALAPPDATA%\MathCraft、本地服务 mathcraft-service.exe、
-    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.4.0.exe
+    开机自启项 MathCraftService、WPS 加载项 MathCraftWps、安装包 MathCraft-Setup-1.4.1.exe
   · WPS 功能区选项卡更名为【MathCraft】，任务窗格标题显示「公式编辑器 · MathCraft v1.2.0」
   · 安装时自动迁移旧版：停用并清理旧版残留（旧开机自启项、旧安装目录、旧 publish.xml 条目），
     无需先手动卸载
@@ -74,7 +88,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.4.0.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-1.4.1.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
 安装程序会做这些事：
@@ -126,7 +140,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 方式一（推荐）：Windows「设置 → 应用 → 已安装的应用」里找到「MathCraft 公式编辑器」→ 卸载。
   也可以在「控制面板 → 程序和功能」里找到它（当前用户安装，无需管理员）。
 方式二：运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd。
-方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.4.0.exe --uninstall
+方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.4.1.exe --uninstall
   （加 --silent 可静默卸载）。
 · 卸载会：停止本地服务（8799）、删除开机自启项、从 publish.xml 移除 MathCraftWps、
   注销系统卸载入口、删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
@@ -181,10 +195,14 @@ MathCraft 公式编辑器 · WPS 文字加载项
 · 更新来源：GitHub Release（yliu117056954101-sketch/MathCraft），下载后会核对该版本的
   SHA256SUMS.txt；缺少校验信息或校验失败会拒绝安装并报错。
 · 需要能访问 GitHub；若下载失败可稍后重试（设置与已下载文件保留在 update.json / updates\）。
+· 联网方式（1.4.1 起）：不再调用外部 curl.exe，改用内置 HTTPS 客户端，按顺序尝试
+  ① 直连（忽略一切代理设置）→ ② 环境代理（HTTPS_PROXY / ALL_PROXY 等环境变量）→
+  ③ 系统代理（Windows「Internet 选项」里的代理设置）。任一方式通即可；
+  单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
   update --skip 1.4.1 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.4.0。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.4.1。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
@@ -199,6 +217,11 @@ MathCraft 公式编辑器 · WPS 文字加载项
 · 同一 WPS 窗口开了多个文档：编辑器跟随当前活动文档；若提示「当前活动文档已切换」，
   说明正在编辑的公式在另一个标签页，切回该文档再点确定即可（或点清空后在新文档插入）。
 · 首次信任后看不到 MathCraft 选项卡：完全退出 WPS（含后台进程）再打开一次即可。
+· 「检查更新」失败：看面板里的失败原因（例如三条：直连 / 环境代理 / 系统代理各自为何失败），
+  或查看 %LOCALAPPDATA%\MathCraft\service.log 里带 [update] 的最近几行；
+  常见原因是这台机器只能经代理访问 GitHub——把代理配到 Windows「Internet 选项」或
+  HTTPS_PROXY 环境变量后重启服务（或重开 WPS）再试即可。
+· 任务窗格较窄时标题只显示「公式编辑器 v1.4.1」：鼠标悬停标题可看完整标题；版本徽标始终可见。
 · 想让 agent/脚本不弹窗往 docx 写公式：用上面的 mathcraft-cli（不需要打开 WPS）。
 · 升级/重装：退出 WPS 后重新运行新版安装包即可覆盖安装。
 · 兼容性：实测于 WPS 文字个人版 12.1.0.30321（Win10 x64）；使用系统自带

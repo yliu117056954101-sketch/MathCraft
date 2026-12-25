@@ -1,7 +1,14 @@
 [package]
 name = "mathcraft-service"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 
 [dependencies]
 serde_json = "1"
+# 更新检查/下载用内置 HTTP(S) 客户端：不依赖外部 curl.exe，不受 PATH/curlrc/宿主环境变量影响。
+# rustls 做 TLS（platform-verifier 优先用系统证书库）；socks-proxy 兼容 ALL_PROXY=socks5://… 的代理环境。
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier", "socks-proxy"] }
+
+[target.'cfg(windows)'.dependencies]
+# 读取当前用户 IE/系统代理设置（ProxyEnable / ProxyServer），作为环境代理之后的兜底策略
+winreg = "0.55"

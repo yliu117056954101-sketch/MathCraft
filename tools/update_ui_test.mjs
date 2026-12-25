@@ -15,8 +15,8 @@ page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 
 // 模拟服务状态
 const st = {
-  ok: true, current: '1.4.0', latest: '1.4.2', hasUpdate: true, skipped: false, downloaded: false,
-  status: 'idle', message: '发现新版本 v1.4.2（当前 v1.4.0）', wpsRunning: true, pendingInstall: false,
+  ok: true, current: '1.4.1', latest: '1.4.2', hasUpdate: true, skipped: false, downloaded: false,
+  status: 'idle', message: '发现新版本 v1.4.2（当前 v1.4.1）', wpsRunning: true, pendingInstall: false,
   lastCheckedAt: 1790000000, releaseUrl: 'https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.4.2',
   installerPath: '',
   config: { autoCheck: true, autoDownload: false, autoInstall: false, skipVersion: '' },
@@ -91,7 +91,7 @@ const init = await page.evaluate(() => ({
   tip: document.getElementById('upTip').textContent,
 }));
 console.log('2) 初始面板:', JSON.stringify(init));
-if (init.cur !== 'v1.4.0' || init.latest !== 'v1.4.2') fail('版本显示错误');
+if (init.cur !== 'v1.4.1' || init.latest !== 'v1.4.2') fail('版本显示错误');
 if (!init.ac || init.ad || init.ai) fail('默认开关应为 自动检查开 / 自动下载关 / 自动安装关');
 if (init.disDownload || !init.disInstall || init.skipHidden || !init.unskipHidden) fail('按钮初始状态不对');
 await page.screenshot({ path: `${OUT}/up2_panel_initial.png` });

@@ -1,8 +1,9 @@
 //! MathCraft 本地服务：为 WPS 加载项提供静态资源（addon/）、插图上传（/upload-png）
 //! 与临时图片访问（/tmp/*.png），以及自动更新接口（/update/*），仅监听 127.0.0.1:8799。
-//! 纯 std + serde_json；HTTPS 走系统自带 curl.exe。
+//! 纯 std + serde_json；更新联网走内置 HTTP 客户端（net 模块，不依赖系统 curl）。
 #![windows_subsystem = "windows"]
 
+mod net;
 mod update;
 
 use std::fs;

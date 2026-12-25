@@ -1,5 +1,5 @@
 //! MathCraft 自动更新：检查 GitHub Release、按用户设置下载并校验 SHA-256、在 WPS 退出后安装。
-//! 纯 std + serde_json；HTTPS 走系统自带 curl.exe（Windows 10 1803+ 自带）。
+//! 纯 std + serde_json；联网走 `crate::net`（内置 TLS 客户端，直连/环境代理/系统代理自动回退）。
 //! 设置保存在安装目录 update.json：autoCheck / autoDownload / autoInstall / skipVersion / pendingInstall。
 
 use std::fs;
@@ -197,125 +197,26 @@ fn api_url() -> String {
         .unwrap_or_else(|| format!("https://api.github.com/repos/{}/releases/latest", REPO))
 }
 
-fn curl_bin() -> String {
-    if let Ok(v) = std::env::var("MATHCRAFT_CURL") {
-        if !v.trim().is_empty() {
-            return v;
-        }
-    }
-    // 用全路径的 Windows 自带 curl.exe，避免 PATH 里混入其它 curl（Git 自带等）
-    for k in ["SystemRoot", "windir"] {
-        if let Ok(sys) = std::env::var(k) {
-            let p = format!(r"{}\System32\curl.exe", sys);
-            if Path::new(&p).is_file() {
-                return p;
-            }
-        }
-    }
-    "curl.exe".to_string()
-}
-
-/// 启动 curl 的干净环境：清空继承的环境变量（尤其 HTTP(S)_PROXY 等代理），只保留最基本项；
-/// 后台服务由安装器/终端/开机自启等不同宿主拉起时行为一致，不会因宿主代理配置失败。
-fn curl_cmd() -> Command {
-    let mut cmd = Command::new(curl_bin());
-    cmd.env_clear();
-    for k in [
-        "SystemRoot",
-        "windir",
-        "PATH",
-        "TEMP",
-        "TMP",
-        "USERPROFILE",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "ProgramData",
-    ] {
-        if let Some(v) = std::env::var_os(k) {
-            cmd.env(k, v);
-        }
-    }
-    cmd
-}
-
+/// 读取文本（GitHub API JSON / SHA256SUMS.txt）。
+/// 走内置网络层（直连 → 环境代理 → 系统代理，带详细失败原因）；不再调用外部 curl.exe。
 fn fetch_text(url: &str, timeout_s: u32) -> Result<String, String> {
-    // 不用 -f：自己看 HTTP 状态码，403/429 通常是 GitHub 匿名 API 限流，提示更清楚
-    let mut cmd = curl_cmd();
-    cmd.args([
-        "-sSL",
-        "--max-time",
-        &timeout_s.to_string(),
-        "-H",
-        "User-Agent: MathCraft-Updater",
-        "-w",
-        "\n__MC_HTTP__%{http_code}",
+    let base = base();
+    crate::net::get_text(
         url,
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-    // 更新请求统一直连（忽略环境/配置里的代理，避免后台服务被不适用代理卡住）
-    cmd.arg("--noproxy").arg("*");
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd.output().map_err(|e| format!("无法执行 {}：{}", curl_bin(), e))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let code = stdout
-        .rsplit_once("__MC_HTTP__")
-        .map(|(_, c)| c.trim().to_string())
-        .unwrap_or_default();
-    if !out.status.success() || code.is_empty() || !code.starts_with('2') {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let err = err.trim();
-        if code == "403" || code == "429" {
-            return Err(format!(
-                "更新服务器返回 HTTP {}（GitHub API 可能限流，请稍后再试）",
-                code
-            ));
-        }
-        if !code.is_empty() {
-            return Err(format!("网络请求失败（HTTP {}）", code));
-        }
-        return Err(format!(
-            "网络请求失败（curl 退出码 {:?}{}）",
-            out.status.code(),
-            if err.is_empty() { String::new() } else { format!("：{}", err.chars().take(120).collect::<String>()) }
-        ));
-    }
-    Ok(stdout.rsplit_once("__MC_HTTP__").map(|(b, _)| b.trim_end().to_string()).unwrap_or(stdout))
+        Duration::from_secs(timeout_s.max(5) as u64),
+        &|m| log(&base, m),
+    )
 }
 
+/// 下载更新包到 out（随后由调用方校验 SHA-256）。
 fn fetch_to(url: &str, out: &Path, timeout_s: u32) -> Result<(), String> {
-    let out_s = out.to_string_lossy().to_string();
-    let mut cmd = curl_cmd();
-    cmd.args([
-        "-fsSL",
-        "--max-time",
-        &timeout_s.to_string(),
-        "-H",
-        "User-Agent: MathCraft-Updater",
-        "-o",
-        &out_s,
+    let base = base();
+    crate::net::download(
         url,
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped());
-    // 更新请求统一直连（忽略环境/配置里的代理，避免后台服务被不适用代理卡住）
-    cmd.arg("--noproxy").arg("*");
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd.output().map_err(|e| format!("无法执行 {}：{}", curl_bin(), e))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let _ = fs::remove_file(out_path_cleanup(out_s));
-        return Err(format!("下载失败（{}）", err.trim().chars().take(160).collect::<String>()));
-    }
-    Ok(())
-}
-
-fn out_path_cleanup(p: String) -> PathBuf {
-    PathBuf::from(p)
+        out,
+        Duration::from_secs(timeout_s.max(5) as u64),
+        &|m| log(&base, m),
+    )
 }
 
 struct ReleaseInfo {
