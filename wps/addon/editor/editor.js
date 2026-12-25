@@ -16,6 +16,8 @@
     palTab: "tpl",
     display: false,
     fontSize: 12,
+    fontFollow: true, // 新建公式时跟随光标/选区文字的字号；点 A−/A+ 或载入已有公式则切为手动
+    ctxBusy: false,
     zoom: 1,
     editingId: null,
     editingShape: null,
@@ -287,7 +289,7 @@
   function keyOfMeta(m) {
     return JSON.stringify({
       latex: normalizeSource(m.latex),
-      fontSize: Math.round(Number(m.fontSize) || 12),
+      fontSize: Math.round((Number(m.fontSize) || 12) * 10) / 10,
       display: !!m.display,
     });
   }
@@ -459,8 +461,27 @@
 
   // ---------- 预览 ----------
 
+  /** 字号文本：整数不带小数，10.5 这类保留一位（中文五号=10.5pt） */
+  function fmtPt(v) {
+    const n = Math.round((Number(v) || 12) * 10) / 10;
+    return (Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1)) + " pt";
+  }
+
   function updateChrome() {
-    $("lblFont").textContent = Math.round(state.fontSize) + " pt";
+    $("lblFont").textContent = fmtPt(state.fontSize);
+    const lf = $("lblFont");
+    if (lf) {
+      lf.title = state.fontFollow
+        ? "跟随光标所在段落/文字的字号（" + fmtPt(state.fontSize) + "）；点 A−/A+ 可手动指定"
+        : "手动指定字号 " + fmtPt(state.fontSize) + "；点「跟随」恢复跟随段落字号";
+    }
+    const ff = $("btnFontFollow");
+    if (ff) {
+      ff.classList.toggle("active", !!state.fontFollow);
+      ff.title = state.fontFollow
+        ? "已开启：新建公式自动采用光标处/选中文字的字号（点 A−/A+ 可手动覆盖）"
+        : "已手动指定字号；点此恢复跟随段落/文字的字号";
+    }
     $("lblZoom").textContent = Math.round(state.zoom * 100) + "%";
     $("btnInline").classList.toggle("active", !state.display);
     $("btnDisplay").classList.toggle("active", state.display);
@@ -468,7 +489,8 @@
     const tex = getSource();
     const n = Array.from(tex).length;
     $("lblStatus").textContent =
-      "字号 " + Math.round(state.fontSize) + " pt · " + (state.display ? "行间公式" : "行内公式") + " · 缩放 " + Math.round(state.zoom * 100) + "%";
+      "字号 " + fmtPt(state.fontSize) + (state.fontFollow ? "（跟随段落）" : "（手动）") + " · " +
+      (state.display ? "行间公式" : "行内公式") + " · 缩放 " + Math.round(state.zoom * 100) + "%";
     $("lblSource").textContent = n ? n + " 字符" : "";
     $("lblSource").title = tex;
   }
@@ -579,6 +601,29 @@
 
   // ---------- 导出 / 提交 ----------
 
+  // 跟随光标处/选中文字的字号（1.4.4 起）：仅在「新建公式」且跟随开启时生效；
+  // WPS 里取不到字号（如纯空段）时保持当前字号不动。
+  async function syncFontFromContext() {
+    if (!state.bridge || typeof state.bridge.getContextFontSize !== "function") return false;
+    if (state.ctxBusy) return false;
+    state.ctxBusy = true;
+    try {
+      const info = await state.bridge.getContextFontSize();
+      const raw = info && typeof info === "object" ? info.size : info;
+      const sz = Number(raw);
+      if (!isFinite(sz) || sz < 5 || sz > 96) return false;
+      const v = Math.max(5, Math.min(96, Math.round(sz * 10) / 10));
+      if (Math.abs(v - Number(state.fontSize)) < 0.05) return false;
+      state.fontSize = v;
+      updateChrome();
+      return true;
+    } catch (e) {
+      return false;
+    } finally {
+      state.ctxBusy = false;
+    }
+  }
+
   // 行内基线对齐开关（/update/status 的 config.baselineAlign，默认开；取不到时按开处理）
   function baselineAlignEnabled() {
     try {
@@ -610,7 +655,7 @@
     return {
       latex: norm,
       display: state.display,
-      fontSize: Math.round(state.fontSize),
+      fontSize: Math.round(state.fontSize * 10) / 10,
       png,
       dataUrl,
       pngWidth: wpx,
@@ -667,6 +712,8 @@
     // 先给出即时反馈：按钮变成「写入中…」，编辑区暂时不可点
     setBusy(true);
     try {
+      // 跟随段落字号：提交前同步读一次光标处字号，避免刚移动光标还没等到轮询就点确定
+      if (state.fontFollow) await syncFontFromContext();
       let f;
       try {
         f = await exportFormula(v.norm);
@@ -722,6 +769,7 @@
       state.suppressPoll = false;
     }
     state.display = false;
+    state.fontFollow = true;
     state.editingId = null;
     state.editingShape = null;
     state.editingDocKey = null;
@@ -733,6 +781,7 @@
 
   function loadFormula(f) {
     state.display = !!f.display;
+    state.fontFollow = false;
     if (f.fontSize) state.fontSize = Number(f.fontSize) || 12;
     state.editingId = f.id != null ? f.id : null;
     if (f.shape && state.bridge) state.bridge.editingShape = f.shape;
@@ -761,6 +810,7 @@
     state.ignoreKey = null;
     state.suppressPoll = false;
     state.display = false;
+    state.fontFollow = true;
     setSource("");
     clearTimeout(refreshTimer);
     refresh();
@@ -779,6 +829,9 @@
         if ((state.editingId !== null || state.baselineKey !== null) && !isDirty()) {
           detachToBlank();
           toast("已切回新建公式（光标在正文中）");
+        }
+        if (state.fontFollow && state.editingId === null && state.baselineKey === null) {
+          await syncFontFromContext();
         }
         return;
       }
@@ -918,12 +971,20 @@
       }
     });
     bind("btnFontDown", () => {
-      state.fontSize = Math.max(5, state.fontSize - 1);
+      state.fontFollow = false;
+      state.fontSize = Math.max(5, Math.round((state.fontSize - 1) * 10) / 10);
       updateChrome();
     });
     bind("btnFontUp", () => {
-      state.fontSize = Math.min(96, state.fontSize + 1);
+      state.fontFollow = false;
+      state.fontSize = Math.min(96, Math.round((state.fontSize + 1) * 10) / 10);
       updateChrome();
+    });
+    bind("btnFontFollow", async () => {
+      state.fontFollow = true;
+      updateChrome();
+      if (await syncFontFromContext()) toast("已跟随段落字号：" + fmtPt(state.fontSize));
+      else toast("已开启跟随段落字号");
     });
     bind("btnZoomDown", () => {
       state.zoom = Math.max(0.4, state.zoom / 1.2);
@@ -1162,6 +1223,7 @@
         } catch (e) {}
       }
 
+      if (state.fontFollow) await syncFontFromContext();
       updateChrome();
       await refresh();
       renderMockDoc();

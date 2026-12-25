@@ -42,6 +42,7 @@
       this.onChange = onChange || function () {};
     }
     async getSelectedFormula() { return null; }
+    async getContextFontSize() { return { size: 12, caret: 0, docKey: "mock" }; }
     async insertFormula(f) {
       const id = this.nextId++;
       this.items.push({ id, ...f });
@@ -172,6 +173,68 @@
         return { ...found, id: "wps-selection", selCount: formulaCount, docKey: this._docKey(doc) };
       } catch (e) {
         // 选区切换瞬间偶尔会抛错，忽略即可
+        return null;
+      }
+    }
+
+    /** 读取当前光标/选中文字的字号（磅），供「跟随段落字号」使用。
+     *  返回 { size, caret, docKey }；取不到（无文档/空段/混合字号）时 size=0。
+     *  注意：混合选区 / 空段时 Range.Font.Size 可能是 wdUndefined(9999999) 或读不到，
+     *  依次回退到「选区首字符 → 光标前后相邻字符 → 所在段落 / 段落样式」。 */
+    async getContextFontSize() {
+      try {
+        const doc = this._activeDoc();
+        if (!doc) return null;
+        const sel = this._activeSelection(doc);
+        const r = sel && sel.Range;
+        if (!r) return null;
+        const okNum = (v) => {
+          const n = Number(v);
+          return isFinite(n) && n >= 4 && n <= 200;
+        };
+        const sizeOfFont = (font) => {
+          try {
+            const n = Number(font.Size);
+            return okNum(n) ? n : 0;
+          } catch (e) { return 0; }
+        };
+        const sizeOf = (rr) => {
+          try { return sizeOfFont(rr.Font); } catch (e) { return 0; }
+        };
+        let s = -1;
+        let e = -1;
+        let docEnd = 0;
+        try { s = Number(r.Start); e = Number(r.End); } catch (e) {}
+        try { docEnd = Number(doc.Content.End); } catch (e) {}
+        let size = 0;
+        // 1) 选区本身（光标/选中文字字号一致时直接可得）
+        size = sizeOf(r);
+        // 2) 选区首字符 / 光标前后相邻字符（混合选区时 Range.Font.Size 常返回 wdUndefined）
+        if (!size && isFinite(s) && s >= 0 && (!docEnd || s <= docEnd)) {
+          const probes = [];
+          if (isFinite(e) && e > s) probes.push([s, Math.min(e, s + 1)]);
+          if (s > 0 && (!docEnd || s - 1 < docEnd)) probes.push([s - 1, s]);
+          if (!docEnd || s < docEnd) probes.push([s, s + 1]);
+          for (const p of probes) {
+            try { size = sizeOf(doc.Range(p[0], p[1])); } catch (ex) { size = 0; }
+            if (size) break;
+          }
+        }
+        // 3) 所在段落 / 段落样式
+        if (!size) {
+          try {
+            const paras = r.Paragraphs;
+            if (paras && Number(paras.Count) >= 1) {
+              size = sizeOf(paras.Item(1).Range);
+              if (!size) {
+                try { size = sizeOfFont(paras.Item(1).Style.Font); } catch (ex) {}
+              }
+            }
+          } catch (ex) {}
+        }
+        size = Math.round(size * 10) / 10;
+        return { size: size || 0, caret: isFinite(s) ? s : 0, docKey: this._docKey(doc) };
+      } catch (e) {
         return null;
       }
     }

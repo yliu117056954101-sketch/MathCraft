@@ -172,6 +172,7 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
   box-shadow: var(--shadow-sm);
 }
 .seg .val { min-width: 34px; text-align: center; color: #3b465c; font-size: 11px; white-space: nowrap; padding: 0 1px; }
+.seg #btnFontFollow { padding: 0 5px; }
 .sep { width: 1px; height: 16px; background: #e4e8f0; margin: 0 1px; }
 
 /* ---------- 卡片通用 ---------- */

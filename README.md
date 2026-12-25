@@ -5,7 +5,7 @@ MathCraft 是一个本地离线的公式编辑器：**LaTeX 源码输入 + 实�
 
 - 引擎内核（`engine/`）是纯 Rust 的 `eqx` crate：LaTeX 子集解析 → 排版 → 渲染 PNG；可被其它外壳复用。
 - WPS 版外壳在 `wps/`：`eqx → WASM`、任务窗格网页、本地服务（127.0.0.1:8799）、离线安装器。
-- 当前版本：**1.4.3**（`v1.4.3` tag）。
+- 当前版本：**1.4.4**（`v1.4.4` tag）。
 - **PES 绑定**：`project-id: 1512b8`（本地专家库 `1512b8-MathCraft`，一项目一专家）。
 
 ## 背景：为什么会有 MathCraft
@@ -88,13 +88,13 @@ MathCraft/
 
 ## 安装 / 卸载
 
-- 安装（先完全退出 WPS）：`MathCraft-Setup-1.4.3.exe`（静默：`--silent`）。
+- 安装（先完全退出 WPS）：`MathCraft-Setup-1.4.4.exe`（静默：`--silent`）。
   - 解到 `%LOCALAPPDATA%\MathCraft`；写 `%APPDATA%\kingsoft\wps\jsaddons\publish.xml`（加载项名 `MathCraftWps`，旧条目清掉）；
   - 注册开机自启 `HKCU\...\Run\MathCraftService`；拉起本地服务 8799；开启 WPS 文字「显示功能区分组名」（保证自定义选项卡与内置选项卡等高）。
 - 卸载（任一方式）：
   - **Windows 设置 → 应用 → 已安装的应用 → MathCraft 公式编辑器 → 卸载**（安装器已登记当前用户的卸载入口，无需管理员）；
   - 运行 `%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd`；
-  - 或 `MathCraft-Setup-1.4.3.exe --uninstall`（静默加 `--silent`）。
+  - 或 `MathCraft-Setup-1.4.4.exe --uninstall`（静默加 `--silent`）。
   卸载会停止 8799 服务、删开机自启 `MathCraftService`、从 `publish.xml` 移除 `MathCraftWps`、注销卸载入口并删除 `%LOCALAPPDATA%\MathCraft`；WPS 下次打开不再加载 MathCraft。
 - 浏览器本地预览（不需要 WPS）：
   ```bash
@@ -108,22 +108,22 @@ MathCraft/
 把下面整段直接复制给另一台 Windows 电脑上的 AI agent（能执行命令行/下载文件即可）：
 
 ```text
-请帮我在这台 Windows 电脑上安装 MathCraft 1.4.3（WPS 文字公式编辑器加载项）。步骤：
+请帮我在这台 Windows 电脑上安装 MathCraft 1.4.4（WPS 文字公式编辑器加载项）。步骤：
 1）确认已安装 WPS 文字；
 2）彻底结束所有 WPS 进程（wps.exe、wpscloudsvr.exe、promecefpluginhost.exe，
    可用 taskkill /F /IM xxx /T，或提示用户手动退出；wpscloudsvr 可能被守护进程再次拉起，
    稍等几秒再结束一次并确认进程已清零；若 WPS 里有未保存文档请先提醒用户保存）；
 3）打开 Release 页下载安装包：
-   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.4.3
-   下载 MathCraft-Setup-1.4.3.exe（或 MathCraft-1.4.3-offline.zip 解压出 exe、CLI 和使用说明）；
-4）运行 MathCraft-Setup-1.4.3.exe --silent 静默安装（也可去掉 --silent 双击走图形界面），
+   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.4.4
+   下载 MathCraft-Setup-1.4.4.exe（或 MathCraft-1.4.4-offline.zip 解压出 exe、CLI 和使用说明）；
+4）运行 MathCraft-Setup-1.4.4.exe --silent 静默安装（也可去掉 --silent 双击走图形界面），
    等待约 10 秒；
 5）验证：curl http://127.0.0.1:8799/health 返回 {"ok":true,"name":"MathCraft",...}；
-   确认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.4.3；
+   确认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.4.4；
    确认 %APPDATA%\kingsoft\wps\jsaddons\publish.xml 含 MathCraftWps；
 6）启动 WPS 文字，若弹出加载项信任提示选信任/允许（对话框默认按钮就是「确定」，按 Enter 即可）；
    若功能区还没出现「MathCraft」选项卡，完全退出 WPS 后重新打开一次文档；
-   确认功能区出现「MathCraft」选项卡，点「插入/编辑公式」能打开任务窗格（标题含 v1.4.3）。
+   确认功能区出现「MathCraft」选项卡，点「插入/编辑公式」能打开任务窗格（标题含 v1.4.4）。
 如果失败，把报错输出和 %LOCALAPPDATA%\MathCraft\service.log 末尾 20 行发给我。
 ```
 
@@ -145,6 +145,7 @@ node multidoc_editor_test.mjs   # Playwright + 假 WPS：多文档标签切换�
 node update_ui_test.mjs         # Playwright + 拦截 /update/*：更新面板、开关、下载/计划安装/跳过
 node title_bar_test.mjs         # Playwright：290–400px 窄窗格下顶栏版本徽标不被截断、标题 tooltip 完整
 node baseline_safety_test.mjs   # 纯 Node 假 WPS：行内基线只改图片单字符范围；WPS 扩散时自动回滚正文
+node font_follow_test.mjs       # 纯 Node 假 WPS：跟随段落字号取值（10.5pt/混合选区/前后字符/段落/样式回退）
 ```
 
 真机验证：`tools/wpsgui.py` 提供窗口定位/点击/截图辅助，配合 `os.startfile` 打开测试文档
@@ -163,11 +164,12 @@ node baseline_safety_test.mjs   # 纯 Node 假 WPS：行内基线只改图片单
 
 - 手动操作：「立即检查 / 下载更新 / 立即更新 / 跳过此版本 / 恢复跳过」。点「立即更新」时若 WPS 正在运行，会记为「计划更新」——保存文档并完全退出 WPS 后，服务检测到 WPS 退出即自动静默安装；WPS 已退出时立即安装。
 - 校验：读取该 Release 的 `SHA256SUMS.txt` 与下载文件比对，缺失或不匹配都拒绝安装。
+- 跟随段落字号（1.4.4 起）：新建公式默认读取光标处/选中文字的字号（`bridges.js getContextFontSize`：选区 `Font.Size` → 首字符/前后相邻字符 → 段落/段落样式；支持 10.5pt 等小数），PNG DPI、宽高、alt `fontSize` 与 `belowBaselinePt` 都按该字号计算；窗格新增「跟随」按钮（默认高亮），点 A−/A+ 转手动，点「跟随」/「清空」/「取消」恢复跟随；单击已有公式载入时保持原字号。仅影响之后插入/替换的公式，WPS 里事后改段落字号不会自动缩放图片。
 - 行内公式基线对齐（1.4.2 起安全化）：行内公式依赖 run 级 `w:position` 下移（分式/根号在基线以下的部分需要真实下移，单靠 PNG 透明底边做不到）。编辑器只对「插图占位的那一个字符」的范围设 `Font.Position`，前后校验相邻正文文字并检查整篇是否被扩散；检测到 WPS 把字符位置应用到正文时立即回滚为 0 并放弃本次下移（公式略高、正文不损）。更新面板底部新增「行内公式基线对齐」开关（`update.json` 的 `baselineAlign`，默认开），异常环境可关闭。
 - 联网（1.4.1 起）：不调用外部 `curl.exe`，用内置 HTTPS 客户端依次尝试 **直连 → 环境代理**（`HTTPS_PROXY`/`ALL_PROXY` 等）**→ 系统代理**（Windows「Internet 选项」`ProxyEnable`/`ProxyServer`），任一可用即成功并记忆该方式。全部失败时面板 `message` 会列出每种方式各自的原因（例如直连超时、某代理连不上、环境代理变量无法解析），完整记录写入 `service.log`。
 - 服务接口：`GET /update/status`、`POST /update/config|check|download|install`；设置存 `%LOCALAPPDATA%\MathCraft\update.json`，安装包存 `updates\`。
 - CLI：`mathcraft-cli update`（状态）、`update --check|--download|--install`、`update --auto-check on|off --auto-download on|off --auto-install on|off`、`--skip VER / --clear-skip`。
-- 注意：从 1.3.3 及更早版本升级，需先手动安装一次 1.4.3（旧版无更新接口）；1.4.0 若有更新检查报 `curl 退出码 5` 的环境问题、或 ≤1.4.1 曾被行内基线的 `w:position` 残留影响，也直接手动装 1.4.3 即可。需要能访问 GitHub（或其可用代理）。
+- 注意：从 1.3.3 及更早版本升级，需先手动安装一次 1.4.4（旧版无更新接口）；1.4.0 若有更新检查报 `curl 退出码 5` 的环境问题、或 ≤1.4.1 曾被行内基线的 `w:position` 残留影响，也直接手动装 1.4.4 即可。需要能访问 GitHub（或其可用代理）。
 
 ## 无窗口写入：mathcraft-cli（给 agent / 自动化）
 
@@ -203,4 +205,4 @@ mathcraft-cli render  --latex "x^2+y^2" --out f.png
 ## 版本约定
 
 - 版本号三处同步：`wps/installer/Cargo.toml`、`wps/service/Cargo.toml`、`wps/addon/package.json`（以及窗格标题/安装器 `VERSION`）。
-- 每次发版：改版本 → `tools\build-wps.ps1` → 打 zip → commit + tag（如 `v1.4.3`）。
+- 每次发版：改版本 → `tools\build-wps.ps1` → 打 zip → commit + tag（如 `v1.4.4`）。
