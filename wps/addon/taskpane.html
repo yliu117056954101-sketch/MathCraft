@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>公式编辑器 · MathCraft 1.6.10（WPS 加载项）</title>
+  <title>公式编辑器 · MathCraft 1.7.0（WPS 加载项）</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="editor/editor.css" />
 </head>
@@ -11,7 +11,7 @@
   <div id="app">
     <div class="topbar">
       <span class="brand" aria-hidden="true">ƒx</span>
-      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.6.10（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.6.10</span></span>
+      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.7.0（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.7.0</span></span>
       <span class="subtitle" id="subtitle">初始化中…</span>
       <button id="btnUpdate" class="up-btn" type="button" title="检查更新与自动更新设置">更新<span id="upDot" class="up-dot" hidden></span></button>
     </div>
@@ -47,7 +47,15 @@
         <button id="btnBrEn" class="active" type="button" title="英文圆括号：(1)">( )</button>
         <button id="btnBrZh" type="button" title="中文全角括号：（1）">（ ）</button>
       </span>
-      <span class="num-hint">行间 + \tag 生效 · 仅外置编号</span>
+      <button id="btnRenumber" class="renum-btn" type="button" title="按文档顺序重排编号：\tag{名字} 自动取顺序号，\tag{数字} 保持固定；先预览再应用">重排编号</button>
+      <span class="num-hint" id="numHint">\tag{名字} 自动编号</span>
+    </div>
+    <div class="renum-confirm" id="renumConfirm" hidden>
+      <span class="renum-text" id="renumText"></span>
+      <span class="renum-acts">
+        <button id="btnRenumApply" class="primary" type="button">应用</button>
+        <button id="btnRenumCancel" type="button">取消</button>
+      </span>
     </div>
 
     <div class="source-card">
@@ -155,6 +163,7 @@
 
   <script src="editor/eqx.js"></script>
   <script src="core/formula-meta.js"></script>
+  <script src="core/equation-number.js"></script>
   <script src="core/host-api.js"></script>
   <script src="editor/bridges.js"></script>
   <script src="editor/editor.js"></script>

@@ -226,6 +226,91 @@ await page.click('#btnBrEn');
 await page.waitForTimeout(200);
 console.log('9c) 行内模式不显示外置编号；已恢复英文括号默认');
 
+// 10) 命名 \tag{名字} 自动编号与顺延（1.7.0 稳妥版）
+const getMockItems = () => page.evaluate(() => window.__formulaEditor.mock.items.map((it) => ({
+  id: it.id, latex: it.latex, display: it.display, numberText: it.numberText, numberTag: it.numberTag,
+})));
+const newFormula = async (src) => {
+  await page.click('#btnNew');
+  await page.waitForTimeout(120);
+  await page.click('#btnDisplay');
+  await page.waitForTimeout(120);
+  await setSrc(src);
+  await page.waitForTimeout(300);
+};
+await resetMock();
+await page.click('#btnBrEn');
+await newFormula('E=mc^2 \\tag{energy}');
+let pv10 = await page.evaluate(() => document.getElementById('previewNum').textContent);
+if (pv10 !== '(自动)') fail('新命名编号预览应为 (自动): ' + JSON.stringify(pv10));
+await page.click('#btnOk');
+await page.waitForTimeout(600);
+let it10 = await getMockItems();
+if (it10.length !== 1 || it10[0].latex !== 'E=mc^2 \\tag{energy}' || it10[0].numberText !== '(1)' || !it10[0].numberTag || it10[0].numberTag.named !== true || it10[0].numberTag.raw !== 'energy' || it10[0].numberTag.text !== '(1)') {
+  fail('第一个命名编号公式自动取号 (1) 不对: ' + JSON.stringify(it10));
+}
+console.log('10a) 命名 \\tag{energy}：源码不变，自动编号 (1)');
+
+await newFormula('F=ma \\tag{force}');
+await page.click('#btnOk');
+await page.waitForTimeout(600);
+it10 = await getMockItems();
+if (it10.length !== 2 || it10[1].numberText !== '(2)' || it10[1].numberTag.named !== true) fail('第二个命名编号应为 (2): ' + JSON.stringify(it10));
+
+await newFormula('G=mg \\tag{8}');
+await page.click('#btnOk');
+await page.waitForTimeout(600);
+it10 = await getMockItems();
+if (it10.length !== 3 || it10[2].numberText !== '(8)' || it10[2].numberTag.named !== false) fail('纯数字 \\tag{8} 应保持固定 (8): ' + JSON.stringify(it10));
+
+await newFormula('W=Fs \\tag{work}');
+await page.click('#btnOk');
+await page.waitForTimeout(600);
+it10 = await getMockItems();
+const texts10 = it10.map((x) => x.numberText);
+if (JSON.stringify(texts10) !== JSON.stringify(['(1)', '(2)', '(8)', '(4)'])) fail('加入数字占位后的顺序号不对: ' + JSON.stringify(texts10));
+console.log('10b) 命名按顺序 (1)(2)、纯数字 (8) 固定但占位、第 4 个命名顺延为 (4)');
+
+// 重排按钮：把第一个编号改坏 → 点「重排编号」出现确认 → 应用后恢复 (1)
+await page.evaluate(() => { window.__formulaEditor.mock.items[0].numberText = '(9)'; });
+await page.click('#btnRenumber');
+await page.waitForTimeout(300);
+const cf10 = await page.evaluate(() => ({ hidden: document.getElementById('renumConfirm').hidden, text: document.getElementById('renumText').textContent }));
+if (cf10.hidden || !cf10.text.includes('(9)') || !cf10.text.includes('(1)') || !cf10.text.includes('将更新 1')) fail('重排确认条不对: ' + JSON.stringify(cf10));
+await page.click('#btnRenumApply');
+await page.waitForTimeout(500);
+it10 = await getMockItems();
+if (it10[0].numberText !== '(1)') fail('重排后第一个编号应恢复 (1): ' + JSON.stringify(it10));
+console.log('10c) 重排编号：先扫描预览（(9) → (1)），确认后应用恢复');
+
+// 编辑已有命名编号公式：预览显示其当前编号 (1)
+await page.evaluate(() => {
+  const it = window.__formulaEditor.mock.items[0];
+  window.__loadFormula({ latex: it.latex, fontSize: 12, display: true, id: it.id, numberText: it.numberText });
+});
+await page.waitForTimeout(400);
+pv10 = await page.evaluate(() => document.getElementById('previewNum').textContent);
+if (pv10 !== '(1)') fail('编辑已有命名编号预览应显示 (1): ' + JSON.stringify(pv10));
+console.log('10d) 编辑已有命名编号：预览显示当前位置的编号 (1)');
+
+// 中文括号下的命名编号：新公式取 (5)，全部编号改为全角括号
+await newFormula('K=mv^2 \\tag{kinetic}');
+await page.click('#btnBrZh');
+await page.waitForTimeout(300);
+pv10 = await page.evaluate(() => document.getElementById('previewNum').textContent);
+if (pv10 !== '（自动）') fail('中文括号新命名预览应为 （自动）: ' + JSON.stringify(pv10));
+await page.click('#btnOk');
+await page.waitForTimeout(650);
+it10 = await getMockItems();
+const textsZh = it10.map((x) => x.numberText);
+if (JSON.stringify(textsZh) !== JSON.stringify(['（1）', '（2）', '（8）', '（4）', '（5）']) || it10[4].numberTag.text !== '（5）' || it10[4].numberTag.raw !== 'kinetic' || it10[4].latex !== 'K=mv^2 \\tag{kinetic}') {
+  fail('中文括号自动编号不对: ' + JSON.stringify(textsZh) + ' ' + JSON.stringify(it10[4]));
+}
+await page.screenshot({ path: `${OUT}/ed_auto_number.png` });
+console.log('10e) 中文括号 + 命名 \\tag{kinetic}：全部编号变全角（1）…（5），源码仍保留名字');
+await page.click('#btnBrEn');
+await page.waitForTimeout(200);
+
 console.log('pageerrors:', JSON.stringify(errors));
 if (errors.length) fail('页面报错: ' + errors.join('; '));
 console.log('EDITOR ENHANCE TEST PASSED');

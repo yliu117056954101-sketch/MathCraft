@@ -189,7 +189,46 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 .num-row .num-lbl { color: #5b6577; }
 .num-row .seg button { height: 21px; padding: 0 8px; font-size: 11px; }
 .num-row .num-hint { font-size: 10px; color: var(--faint); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.num-row .renum-btn {
+  height: 21px;
+  padding: 0 7px;
+  border: 1px solid #cfd8e6;
+  border-radius: 6px;
+  background: #fff;
+  color: #2f5fb3;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.num-row .renum-btn:hover { background: #eef4ff; border-color: #9fbcf0; }
+.num-row .renum-btn:disabled { opacity: 0.45; cursor: default; }
 @media (max-width: 330px) { .num-row .num-hint { display: none; } }
+
+/* 重排编号确认条（1.7.0 起：先预览再应用，只改外置编号文本） */
+.renum-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid #f0d7a8;
+  background: #fff8eb;
+  font-size: 11px;
+  color: #7a5312;
+}
+.renum-confirm[hidden] { display: none; }
+.renum-confirm .renum-text { flex: 1; line-height: 1.45; word-break: break-word; }
+.renum-confirm .renum-acts { display: inline-flex; gap: 4px; flex: none; }
+.renum-confirm button {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid #d8c39a;
+  border-radius: 6px;
+  background: #fff;
+  color: #7a5312;
+  font-size: 11px;
+  cursor: pointer;
+}
+.renum-confirm button.primary { background: #d98a1f; border-color: #d98a1f; color: #fff; }
 
 /* ---------- 卡片通用 ---------- */
 .card-head {
@@ -477,6 +516,7 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 .mockdoc .formula-item img { display: block; height: 22px; width: auto; }
 .mockdoc .formula-item .del { border: none; background: transparent; color: var(--muted); padding: 0 4px; height: 18px; min-height: 18px; font-size: 12px; }
 .mockdoc .formula-item .del:hover { color: var(--danger); background: transparent; }
+.mockdoc .formula-item .mock-num { font-size: 11px; color: #3b465c; margin-left: 4px; white-space: nowrap; }
 .mockdoc .empty-tip { color: var(--muted); font-size: 11px; }
 
 /* ---------- 自动更新（顶栏按钮 + 设置面板） ---------- */

@@ -33,6 +33,9 @@
     suppressPoll: false,
     committing: false,
     pollBusy: false,
+    // 自动编号（1.7.0）：文档当前编号快照 { names:{名字:编号}, total:N } 与正在编辑公式的现有编号文本
+    numberCache: { names: {}, total: 0 },
+    currentNumberText: "",
   };
   window.__formulaEditor = state;
 
@@ -50,6 +53,101 @@
   }
   function fmtNumber(tag, style) {
     return style === "zh" ? "（" + tag + "）" : "(" + tag + ")";
+  }
+
+  // ---------- 自动编号（1.7.0 起：\tag{名字} 按文档顺序自动取号；\tag{数字} 保持固定） ----------
+  function numOfName(name) {
+    const cache = state.numberCache || { names: {}, total: 0 };
+    if (cache.names && cache.names[name] != null) return String(cache.names[name]);
+    if (state.editingId != null && state.currentNumberText) {
+      const raw = MathCraftNumber.rawNumberText(state.currentNumberText);
+      if (/^[0-9]+$/.test(raw)) return raw;
+    }
+    return "自动";
+  }
+  function previewNumberFor(tt) {
+    if (tt.star) return tt.tag;
+    if (MathCraftNumber.isNamedTag(tt.tag, tt.star)) return fmtNumber(numOfName(tt.tag), state.bracket);
+    return fmtNumber(tt.tag, state.bracket);
+  }
+  function applyNumberCache(src) {
+    const names = (src && src.names) || (src && src.plan && src.plan.names) || {};
+    const total = Number(src && (src.total != null ? src.total : src.plan && src.plan.total)) || 0;
+    state.numberCache = { names: Object.assign({}, names), total: total };
+  }
+  async function scanNumberCache() {
+    if (!state.bridge || typeof state.bridge.planNumbering !== "function") return null;
+    try {
+      const plan = await state.bridge.planNumbering({ bracket: state.bracket });
+      if (plan && plan.ok) applyNumberCache(plan);
+      return plan;
+    } catch (e) { return null; }
+  }
+  let pendingRenumPlan = null;
+  function hideRenumConfirm() {
+    pendingRenumPlan = null;
+    const box = $("renumConfirm");
+    if (box) box.hidden = true;
+  }
+  async function startRenumber() {
+    if (!state.bridge || typeof state.bridge.planNumbering !== "function") {
+      toast("当前模式不支持自动编号");
+      return;
+    }
+    let plan = null;
+    try {
+      plan = await state.bridge.planNumbering({ bracket: state.bracket });
+    } catch (e) {
+      showError("扫描编号失败：" + (e && e.message ? e.message : e), false);
+      return;
+    }
+    if (!plan || !plan.ok) {
+      showError((plan && plan.message) || "扫描编号失败", false);
+      return;
+    }
+    applyNumberCache(plan);
+    if (!plan.total) {
+      toast("文档里没有带 \\tag 的外置编号公式");
+      refresh();
+      return;
+    }
+    if (!plan.changes || !plan.changes.length) {
+      toast("编号已是最新（共 " + plan.total + " 个编号公式）");
+      refresh();
+      return;
+    }
+    pendingRenumPlan = plan;
+    const box = $("renumConfirm"), txt = $("renumText");
+    const preview = plan.changes.slice(0, 3).map((c) => (c.oldText || "(空)") + " → " + c.newText).join("、");
+    let msg = "将更新 " + plan.changes.length + " / " + plan.total + " 个编号（" + preview + (plan.changes.length > 3 ? " 等" : "") + "）";
+    if (plan.duplicates && plan.duplicates.length) msg += "；名字重复：" + plan.duplicates.slice(0, 3).join("、");
+    if (plan.skippedCount) msg += "；另有 " + plan.skippedCount + " 处无法识别，将跳过";
+    msg += "。只改外置编号文本，不改源码与正文。";
+    txt.textContent = msg;
+    box.hidden = false;
+  }
+  async function applyRenumber() {
+    const plan = pendingRenumPlan;
+    hideRenumConfirm();
+    if (!plan || !state.bridge || typeof state.bridge.applyNumbering !== "function") return;
+    try {
+      const rn = await state.bridge.applyNumbering(plan);
+      if (!rn || !rn.ok) {
+        showError("重排编号失败：" + ((rn && rn.message) || "未知原因"), false);
+        return;
+      }
+      applyNumberCache(plan);
+      if (rn.skipped) {
+        showError("已重排 " + (rn.applied || 0) + " 个编号，跳过 " + rn.skipped + " 个：" + ((rn.warnings || []).slice(0, 2).join("；") || "位置已变化"), false);
+      } else {
+        showError("", false);
+      }
+      toast("已重排编号：更新 " + (rn.applied || 0) + " 个");
+      if (state.mock) renderMockDoc();
+      refresh();
+    } catch (e) {
+      showError("重排编号失败：" + (e && e.message ? e.message : e), false);
+    }
   }
   function setBracket(style) {
     state.bracket = style === "zh" ? "zh" : "en";
@@ -358,59 +456,9 @@
 
   /** 返回 { ok, norm, error }：空源码时 ok=false 且 error 为空（未输入不是错误） */
   /** 拆出顶层 \tag{...} / \tag*{...}：返回 { base, tag, star }（tag=null 表示无编号）。
-   *  \\tag 写进图内会紧贴公式，无法像论文编号那样靠右边距；行间外置编号时用此函数把编号文本摘出。 */
+   *  规则统一放在 core/equation-number.js（宿主无关、可单测）；这里直接复用。 */
   function splitTopTag(src) {
-    let depth = 0, env = 0, i = 0;
-    const n = src.length;
-    const cuts = [];
-    let tag = null, star = false;
-    while (i < n) {
-      const ch = src[i];
-      if (ch === "\\" && i + 1 < n) {
-        let j = i + 1;
-        if (/[A-Za-z]/.test(src[j])) {
-          while (j < n && /[A-Za-z]/.test(src[j])) j++;
-          const name = src.slice(i + 1, j);
-          if (name === "begin" && depth === 0) env++;
-          else if (name === "end" && depth === 0 && env > 0) env--;
-          else if (name === "tag" && depth === 0 && env === 0) {
-            let k = j;
-            let st = false;
-            if (k < n && src[k] === "*") { st = true; k++; }
-            while (k < n && (src[k] === " " || src[k] === "\t")) k++;
-            if (k < n && src[k] === "{") {
-              const start = k;
-              let d = 0;
-              while (k < n) {
-                if (src[k] === "{") d++;
-                else if (src[k] === "}") { d--; if (d === 0) { k++; break; } }
-                k++;
-              }
-              if (k > start + 1 && src[k - 1] === "}") {
-                const txt = src.slice(start + 1, k - 1).trim();
-                if (txt) { tag = txt; star = st; }
-                cuts.push([i, k]);
-              }
-            }
-            i = k;
-            continue;
-          }
-          i = j;
-          continue;
-        }
-        i += 2;
-        continue;
-      }
-      if (ch === "{") depth++;
-      else if (ch === "}") depth--;
-      i++;
-    }
-    if (!cuts.length) return { base: src, tag: null, star: false };
-    let base = "";
-    let pos = 0;
-    for (const c of cuts) { base += src.slice(pos, c[0]); pos = c[1]; }
-    base += src.slice(pos);
-    return { base: base.trim(), tag: tag, star: star };
+    return MathCraftNumber.splitTopTag(src);
   }
 
   function validateSource(src) {
@@ -809,6 +857,8 @@
     const be = $("btnBrEn"), bz = $("btnBrZh");
     if (be) be.classList.toggle("active", state.bracket !== "zh");
     if (bz) bz.classList.toggle("active", state.bracket === "zh");
+    const br = $("btnRenumber");
+    if (br) br.disabled = !(state.bridge && typeof state.bridge.planNumbering === "function");
     const tex = getSource();
     const n = Array.from(tex).length;
     $("lblStatus").textContent =
@@ -891,7 +941,7 @@
       const tt = splitTopTag(v.norm);
       if (tt.tag && tt.base) {
         previewSrc = tt.base;
-        previewNumText = tt.star ? tt.tag : fmtNumber(tt.tag, state.bracket);
+        previewNumText = previewNumberFor(tt);
       }
     }
     let png;
@@ -1024,7 +1074,20 @@
       const tt = splitTopTag(norm);
       if (tt.tag && tt.base) {
         renderSrc = tt.base;
-        numberTag = { text: tt.star ? tt.tag : fmtNumber(tt.tag, state.bracket), raw: tt.tag, star: tt.star };
+        const named = MathCraftNumber.isNamedTag(tt.tag, tt.star);
+        numberTag = {
+          text: tt.star ? tt.tag : fmtNumber(named ? numOfName(tt.tag) : tt.tag, state.bracket),
+          raw: tt.tag, star: tt.star, named: named, name: named ? tt.tag : "",
+        };
+      }
+    } else if (state.display && inlineTagOnly) {
+      // 回退图内编号（段落非空等）：命名 \tag{名字} 也要显示成编号（图内字体无法显示名字）；
+      // 编辑已有公式时用其原编号，新建时按当前缓存的总数 +1 估一个（插件无法在段落里放外置编号时尽力而为）。
+      const tt = splitTopTag(norm);
+      if (tt.tag && tt.base && MathCraftNumber.isNamedTag(tt.tag, tt.star)) {
+        let num = numOfName(tt.tag);
+        if (num === "自动") num = String((Number(state.numberCache && state.numberCache.total) || 0) + 1);
+        renderSrc = tt.base + " \\tag{" + num + "}";
       }
     }
     const rawPng = eqx.renderLatex(renderSrc, 288, state.display);
@@ -1169,12 +1232,26 @@
           }
         } catch (e) {}
         state.ignoreKey = null;
+        // 1.7.0：插入/替换后自动顺延编号（只扫描并改写「外置编号版式」段落的编号文本；
+        // \tag{名字} 按文档顺序取号、\tag{数字} 保持固定；失败不影响已写入的公式，可手动点「重排编号」）
+        let rn = null;
+        try {
+          if (state.bridge && typeof state.bridge.renumberAll === "function") {
+            rn = await state.bridge.renumberAll({ bracket: state.bracket });
+          }
+        } catch (e) { rn = null; }
+        if (rn && rn.ok) applyNumberCache(rn);
         if (res.warning) {
           // 写入成功但有警告（例如外置编号文字未写入）：错误条常驻，别只靠一闪而过的 toast
           showError(res.warning, false);
           setTimeout(() => toast(res.warning), 800);
+        } else if (rn && rn.ok && rn.applied > 0) {
+          toast((wasEditing ? "已写入公式（更新）" : "已写入公式") + "，自动顺延编号 " + rn.applied + " 处");
         } else {
           toast(wasEditing ? "已写入公式（更新）" : "已写入公式");
+        }
+        if (rn && rn.ok && rn.skipped > 0 && !res.warning) {
+          showError("自动编号有 " + rn.skipped + " 处未更新：" + ((rn.warnings || []).slice(0, 2).join("；") || "位置已变化") + "；请点上方「重排编号」重试", false);
         }
         if (state.mock) renderMockDoc();
       } else {
@@ -1210,6 +1287,8 @@
     state.editingDocKey = null;
     if (state.bridge) state.bridge.editingShape = null;
     state.baselineKey = null;
+    state.currentNumberText = "";
+    hideRenumConfirm();
     setSource("");
     refresh();
   }
@@ -1222,12 +1301,14 @@
     if (f.shape && state.bridge) state.bridge.editingShape = f.shape;
     state.editingShape = f.shape || null;
     state.editingDocKey = f.docKey || null;
+    state.currentNumberText = String(f.numberText || "");
     if (!state.editingDocKey && state.bridge && state.bridge.getActiveDocKey) {
       try { state.editingDocKey = state.bridge.getActiveDocKey() || null; } catch (e) {}
     }
     state.baselineKey = keyOfMeta({ latex: String(f.latex || ""), fontSize: state.fontSize, display: state.display });
     state.ignoreKey = null;
     state.suppressPoll = false;
+    hideRenumConfirm();
     setSource(String(f.latex || ""));
     clearTimeout(refreshTimer);
     refresh();
@@ -1246,6 +1327,8 @@
     state.suppressPoll = false;
     state.display = false;
     state.fontFollow = true;
+    state.currentNumberText = "";
+    hideRenumConfirm();
     setSource("");
     clearTimeout(refreshTimer);
     refresh();
@@ -1315,8 +1398,16 @@
       img.title = it.latex + "（点击载入编辑）";
       img.style.height = Math.max(14, Math.round(it.heightPt)) + "px";
       div.appendChild(img);
+      // 模拟文档里也显示外置编号文本（便于验证 \tag{名字} 自动顺延）
+      if (it.display && it.numberTag && it.numberText != null && it.numberText !== "") {
+        const num = document.createElement("span");
+        num.className = "mock-num";
+        num.textContent = it.numberText;
+        num.title = "文档中显示的外置编号";
+        div.appendChild(num);
+      }
       div.addEventListener("click", () => {
-        loadFormula({ latex: it.latex, fontSize: it.fontSize, display: it.display, id: it.id });
+        loadFormula({ latex: it.latex, fontSize: it.fontSize, display: it.display, id: it.id, numberText: it.numberText || "" });
         renderMockDoc();
         toast("已载入公式，修改后点「确定」原地更新");
       });
@@ -1432,6 +1523,9 @@
     });
     bind("btnBrEn", () => setBracket("en"));
     bind("btnBrZh", () => setBracket("zh"));
+    bind("btnRenumber", () => startRenumber());
+    bind("btnRenumApply", () => applyRenumber());
+    bind("btnRenumCancel", () => { hideRenumConfirm(); toast("已取消重排编号"); });
     bind("btnNew", () => {
       resetEditor(true);
       renderMockDoc();
@@ -1916,6 +2010,8 @@
       updateChrome();
       await refresh();
       renderMockDoc();
+      // 后台初始化编号缓存（扫描整篇是 WPS 调用，不阻塞窗格打开；预览命名编号时用到）
+      setTimeout(() => { scanNumberCache().then(() => { if (state.editingId != null) refresh(); }); }, 250);
       if (!state.mock) setInterval(pollSelection, 250);
       try { initUpdate(); } catch (e) {}
       window.__formulaReady = true;

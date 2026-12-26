@@ -22,20 +22,80 @@
     async getContextFontSize() { return { size: 12, caret: 0, docKey: "mock" }; }
     async insertFormula(f) {
       const id = this.nextId++;
-      this.items.push({ id, ...f });
+      const item = { id, ...f };
+      // 外置编号的当前编号文本（模拟文档；真机以段落里实际编号 run 为准）
+      item.numberText = f && f.numberTag ? String(f.numberTag.text || "") : "";
+      this.items.push(item);
       this.onChange();
       return { ok: true, id };
     }
     async replaceFormula(id, f) {
       const i = this.items.findIndex((x) => x.id === id);
       if (i < 0) return { ok: false, message: "未找到要更新的公式" };
-      this.items[i] = { id, ...f };
+      const item = { id, ...f };
+      item.numberText = f && f.numberTag ? String(f.numberTag.text || "") : "";
+      this.items[i] = item;
       this.onChange();
       return { ok: true, id };
     }
     remove(id) {
       this.items = this.items.filter((x) => x.id !== id);
       this.onChange();
+    }
+
+    /** 模拟文档的编号计划：只统计「行间 + 非星号 \tag」的条目（等同外置编号） */
+    async planNumbering(opts) {
+      const bracket = opts && opts.bracket === "zh" ? "zh" : "en";
+      const items = [];
+      const byKey = {};
+      for (const it of this.items) {
+        if (!it || !it.display) continue;
+        // 只有「外置编号」条目参与自动编号；图内编号（行内回退，numberTag=null）不参与、不动
+        if (!it.numberTag) continue;
+        const tt = MathCraftNumber.splitTopTag(String(it.latex || ""));
+        if (!tt.tag || tt.star) continue;
+        const key = String(it.id);
+        items.push({
+          key: key, latex: it.latex, text: it.numberText != null ? String(it.numberText) : "",
+          heightPt: Number(it.heightPt) || 0, fontSize: Number(it.fontSize) || 12,
+        });
+        byKey[key] = it;
+      }
+      const p = MathCraftNumber.planExternal(items, { bracket: bracket });
+      return {
+        ok: true, total: p.total, numbered: p.numbered, changes: p.changes,
+        names: p.names, duplicates: p.duplicates, nonExternal: 0, skippedCount: 0, skipped: [],
+        _items: byKey,
+      };
+    }
+    async applyNumbering(plan) {
+      if (!plan || !Array.isArray(plan.changes)) return { ok: false, message: "编号计划无效" };
+      const byKey = plan._items || {};
+      let applied = 0, skipped = 0;
+      const warnings = [];
+      for (const c of plan.changes) {
+        const it = byKey[c.key];
+        if (!it) { skipped++; continue; }
+        const cur = String(it.numberText != null ? it.numberText : "");
+        if (cur !== c.oldText) { skipped++; warnings.push("编号已变化，跳过：" + cur); continue; }
+        it.numberText = c.newText;
+        it.numberTag = Object.assign({}, it.numberTag || {}, { text: c.newText, raw: c.tag, named: !!c.named, name: c.name || "" });
+        applied++;
+      }
+      if (applied) this.onChange();
+      return {
+        ok: true, applied: applied, skipped: skipped, warnings: warnings,
+        total: plan.total, names: plan.names || {}, duplicates: plan.duplicates || [],
+      };
+    }
+    async renumberAll(opts) {
+      const plan = await this.planNumbering(opts);
+      if (!plan.ok) return plan;
+      if (!plan.changes.length) {
+        return { ok: true, applied: 0, skipped: 0, warnings: [], total: plan.total, names: plan.names || {}, duplicates: plan.duplicates || [] };
+      }
+      const r = await this.applyNumbering(plan);
+      return Object.assign({}, r, { plan: { total: plan.total, names: plan.names || {}, duplicates: plan.duplicates || [] } });
     }
   }
 
@@ -150,7 +210,9 @@
           }
         }
         if (!found) return null;
-        return { ...found, id: "wps-selection", selCount: formulaCount, docKey: this._docKey(doc) };
+        let numberText = "";
+        try { numberText = this._numberTailText(doc, found.shape); } catch (e) { numberText = ""; }
+        return { ...found, numberText: numberText, id: "wps-selection", selCount: formulaCount, docKey: this._docKey(doc) };
       } catch (e) {
         // 选区切换瞬间偶尔会抛错，忽略即可
         return null;
@@ -573,6 +635,161 @@
       if (Math.abs(tabPos) > 0.01) { try { doc.Content.Font.Position = 0; } catch (e) {} }
       console.warn("MathCraft: 编号垂直居中未生效（目标 " + shift + "pt，读回 " + back + "，tab " + tabPos + "）");
       return false;
+    }
+
+    /** 图形所在段落（先试 Shape.Range.Paragraphs，再按图形起点取 doc.Range(...).Paragraphs） */
+    _paraOfShape(doc, sh) {
+      if (!sh) return null;
+      try {
+        const ps = sh.Range && sh.Range.Paragraphs;
+        if (ps && Number(ps.Count) >= 1) return ps.Item(1);
+      } catch (e) {}
+      try {
+        const st = Number(sh.Range && sh.Range.Start);
+        if (isFinite(st) && st >= 0) {
+          const ps = doc.Range(st, st + 1).Paragraphs;
+          if (ps && Number(ps.Count) >= 1) return ps.Item(1);
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    /** 外置编号公式段落里「图后 tab 之后的编号文本」；不是外置编号版式 / 读不到返回 ""（只读，不改文档） */
+    _numberTailText(doc, sh) {
+      try {
+        const tw = this._textWidth(doc);
+        if (!tw) return "";
+        const para = this._paraOfShape(doc, sh);
+        if (!para || !this._hasNumberTabs(para, tw)) return "";
+        const after = Number(sh && sh.Range && sh.Range.End);
+        const pEnd = Number(para.Range && para.Range.End);
+        if (!(isFinite(after) && isFinite(pEnd) && pEnd - after >= 2 && pEnd - after <= 20)) return "";
+        return String(doc.Range(after + 1, pEnd - 1).Text || "");
+      } catch (e) { return ""; }
+    }
+
+    /** 扫描整篇文档，生成外置编号计划（只读）：
+     *  只认「行间 + 有非星号 \tag + 段落是外置编号版式（居中/右对齐制表位）+ 图后紧跟短编号文本」的公式；
+     *  行内公式 / 图内编号 / 非外置版式 / \tag* 一律跳过（非外置的数量记在 nonExternal）。
+     *  bracket 为当前括号样式（命名/自动编号按它生成显示文本）；\tag{数字} 保持字面值。
+     *  返回值里的 _items 仅供 applyNumbering 内存使用。 */
+    async planNumbering(opts) {
+      const Num = typeof MathCraftNumber !== "undefined" ? MathCraftNumber : null;
+      if (!Num) return { ok: false, message: "编号模块（equation-number.js）未加载", total: 0, changes: [] };
+      const doc = this._activeDoc();
+      if (!doc) return { ok: false, message: "当前没有活动的 WPS 文档，请先激活要编号的文档", total: 0, changes: [] };
+      const bracket = opts && opts.bracket === "zh" ? "zh" : "en";
+      let shapes = null;
+      try { shapes = doc.InlineShapes; } catch (e) { shapes = null; }
+      const count = shapes ? Math.max(0, Number(shapes.Count) || 0) : 0;
+      const limit = Math.min(count, 2000);
+      const textW = this._textWidth(doc);
+      const items = [];
+      const byKey = {};
+      const skipped = [];
+      let nonExternal = 0;
+      for (let i = 1; i <= limit; i++) {
+        let sh = null;
+        try { sh = shapes.Item(i); } catch (e) { continue; }
+        if (!sh) continue;
+        let meta = null;
+        try { meta = decodeFormulaAlt(this._readAlt(sh)); } catch (e) { meta = null; }
+        if (!meta || !meta.display) continue;
+        const tt = Num.splitTopTag(String(meta.latex || ""));
+        if (!tt.tag || tt.star) continue;
+        let para = null;
+        try { para = this._paraOfShape(doc, sh); } catch (e) { para = null; }
+        if (!textW || !para || !this._hasNumberTabs(para, textW)) { nonExternal++; continue; }
+        let after = NaN, pEnd = NaN, start = NaN;
+        try { after = Number(sh.Range.End); } catch (e) {}
+        try { pEnd = Number(para.Range.End); } catch (e) {}
+        try { start = Number(sh.Range.Start); } catch (e) {}
+        if (!(isFinite(after) && isFinite(pEnd) && isFinite(start) && pEnd - after >= 2 && pEnd - after <= 20)) {
+          skipped.push({ key: "s" + i, reason: "编号范围不可读" });
+          continue;
+        }
+        let oldText = "";
+        try { oldText = String(doc.Range(after + 1, pEnd - 1).Text || ""); } catch (e) { oldText = ""; }
+        const key = "s" + i;
+        const item = {
+          key: key, latex: String(meta.latex || ""), text: oldText,
+          heightPt: Number(sh.Height) || 0, fontSize: Number(meta.fontSize) || 12,
+          start: start, shape: sh,
+        };
+        items.push(item);
+        byKey[key] = item;
+      }
+      items.sort((a, b) => a.start - b.start);
+      const p = Num.planExternal(items, { bracket: bracket });
+      return {
+        ok: true, total: p.total, numbered: p.numbered, changes: p.changes,
+        names: p.names, duplicates: p.duplicates,
+        nonExternal: nonExternal, skippedCount: skipped.length, skipped: skipped,
+        truncated: count > limit, _items: byKey,
+      };
+    }
+
+    /** 应用编号计划：只改外置编号段落里「图后 tab 之后的编号文本」，并按新文本设字号与垂直居中；
+     *  按文档位置倒序写入（编号长度可能变化）；写入前校对该位置当前编号仍等于计划时的旧值，不等则跳过并告警。 */
+    async applyNumbering(plan) {
+      if (!plan || !Array.isArray(plan.changes)) return { ok: false, message: "编号计划无效" };
+      const doc = this._activeDoc();
+      if (!doc) return { ok: false, message: "当前没有活动的 WPS 文档" };
+      const byKey = plan._items || {};
+      const recByKey = {};
+      for (const c of plan.changes) recByKey[c.key] = c;
+      const list = plan.changes.map((c) => byKey[c.key]).filter((x) => !!x);
+      list.sort((a, b) => b.start - a.start);
+      let applied = 0, skipped = 0;
+      const warnings = [];
+      const su = this._screenOff();
+      try {
+        for (const it of list) {
+          const c = recByKey[it.key];
+          try {
+            const sh = it.shape;
+            if (!sh || !c) { skipped++; continue; }
+            const after = Number(sh.Range && sh.Range.End);
+            const para = this._paraOfShape(doc, sh);
+            if (!(isFinite(after) && after > 0) || !para) { skipped++; warnings.push("找不到编号位置，已跳过一处"); continue; }
+            const pEnd = Number(para.Range && para.Range.End);
+            if (!(isFinite(pEnd) && pEnd - after >= 2 && pEnd - after <= 20)) { skipped++; warnings.push("编号范围不可用，已跳过一处"); continue; }
+            const nStart = after + 1;
+            let cur = "";
+            try { cur = String(doc.Range(nStart, pEnd - 1).Text || ""); } catch (e) { cur = ""; }
+            if (cur !== "" && cur !== c.oldText) { skipped++; warnings.push("该处编号已变化（" + cur + "），已跳过"); continue; }
+            const nr = doc.Range(nStart, pEnd - 1);
+            if (!nr || typeof nr.Text === "undefined") { skipped++; warnings.push("编号范围不可写，已跳过一处"); continue; }
+            nr.Text = c.newText;
+            try {
+              await this._styleNumberRange(
+                doc, nStart, c.newText,
+                { fontSize: c.fontSize, heightPt: Number(sh.Height) || c.heightPt }, 0
+              );
+            } catch (e) {}
+            applied++;
+          } catch (e) {
+            skipped++;
+            warnings.push("写入编号失败：" + (e && e.message ? e.message : e));
+          }
+        }
+      } finally { this._screenRestore(su); }
+      return {
+        ok: true, applied: applied, skipped: skipped, warnings: warnings,
+        total: plan.total, names: plan.names || {}, duplicates: plan.duplicates || [],
+      };
+    }
+
+    /** 扫描并重排（plan + apply 一步）；供插入/替换后自动顺延与测试使用 */
+    async renumberAll(opts) {
+      const plan = await this.planNumbering(opts);
+      if (!plan.ok) return plan;
+      const meta = { total: plan.total, names: plan.names || {}, duplicates: plan.duplicates || [] };
+      if (!plan.changes.length) {
+        return Object.assign({ ok: true, applied: 0, skipped: 0, warnings: [], plan: meta }, meta);
+      }
+      const r = await this.applyNumbering(plan);
+      return Object.assign({}, r, { plan: meta });
     }
 
     /** 行间 + \tag 外置编号：空段落 → 设制表位、tab、插图、tab、编号文本（公式居中、编号右对齐页边距）。

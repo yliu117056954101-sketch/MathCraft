@@ -5,6 +5,7 @@ import vm from "node:vm";
 import assert from "node:assert/strict";
 
 const metaCode = fs.readFileSync(new URL("../wps/addon/core/formula-meta.js", import.meta.url), "utf8");
+const numCode = fs.readFileSync(new URL("../wps/addon/core/equation-number.js", import.meta.url), "utf8");
 const code = fs.readFileSync(new URL("../wps/addon/editor/bridges.js", import.meta.url), "utf8");
 
 function makeEnv(opts = {}) {
@@ -137,6 +138,7 @@ function makeBridge(env) {
   };
   vm.createContext(ctx);
   vm.runInContext(metaCode, ctx);
+  vm.runInContext(numCode, ctx);
   vm.runInContext(code, ctx);
   return new ctx.window.FormulaBridges.WpsBridge();
 }

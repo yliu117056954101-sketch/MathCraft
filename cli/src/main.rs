@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.6.10";
+const VERSION: &str = "1.7.0";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -113,9 +113,11 @@ fn print_help() {
                             用段落制表位排版；alt 元数据仍保留 \tag{{编号}}）；段落里有正文时回退图内编号；
                             --paren en|zh 编号括号：en=() / zh=（）（默认 en）；--inline-tag 始终把编号画进公式图；
                             --force 重排已有编号；chapter/section 按 1/2 级标题数字自动分章；
-                            --update-refs 同时刷新正文里的 {{ref:name}}/{{eqref:name}} 引用）
+                            \tag{{名字}}（非纯数字）= 命名编号：alt 始终保留名字，显示按顺序自动取号；
+                            \tag{{数字}} = 手动固定编号（仍占顺序位）；\tag*{{...}} = 字面标记（不计数不改）；
+                            --update-refs 同时刷新正文里的 {{ref:name}}/{{eqref:name}} 引用（可用 \label 名或 \tag 名字））
   mathcraft-cli refs    --docx FILE (--out OUT.docx | --in-place) [--paren en|zh] [--dry-run]
-                            按公式的 \tag{{编号}} 与 \label{{name}} 刷新正文里的 {{ref:name}}（编号）/ {{eqref:name}}（(编号)）引用
+                            按公式的 \tag{{编号/名字}} 与 \label{{name}} 刷新正文里的 {{ref:name}}（编号）/ {{eqref:name}}（(编号)）引用
   mathcraft-cli fix-baseline --docx IN (--out OUT | --in-place)
   mathcraft-cli update  [--check | --download | --install]
                         [--auto-check on|off] [--auto-download on|off] [--auto-install on|off]
@@ -2663,6 +2665,24 @@ fn find_labels(latex: &str) -> Vec<String> {
     out
 }
 
+/// 纯数字（手动）编号：3、1-1、1.2、1–1 等（含至少一位 ASCII 数字，其余只能是数字或分隔符）。
+/// 与任务窗格 core/equation-number.js 的 isNumericTag 保持同一口径：其余一律视为「名字」。
+fn is_numeric_tag(tag: &str) -> bool {
+    let t = tag.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let mut has_digit = false;
+    for ch in t.chars() {
+        if ch.is_ascii_digit() {
+            has_digit = true;
+        } else if !matches!(ch, '.' | '-' | '_' | '–' | '—') {
+            return false;
+        }
+    }
+    has_digit
+}
+
 /// 编号文本规范化成引用里显示的形式：去掉外层圆括号
 fn norm_ref_num(tag: &str) -> String {
     let t = tag.trim();
@@ -3218,12 +3238,24 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
             _ => format!("{seq}"),
         };
         let (base, old_tag) = split_top_tag_ex(&h.latex);
+        // 命名编号（1.7.0）：非星号且非纯数字的 \tag{名字} 是标识，显示按顺序自动取号（源码/alt 保留名字）；
+        // \tag{数字} 仍为手动固定编号（占用顺序位）；\tag* 是字面标记（不参与计数、字面保留）。
+        let named_tag: Option<String> = match &old_tag {
+            Some((t, false)) if !is_numeric_tag(t) => Some(t.clone()),
+            _ => None,
+        };
+        let is_named = named_tag.is_some();
         let (num_ref, need_render, tag_text, tag_star) = match &old_tag {
-            Some((t, star)) if !force => (norm_ref_num(t), false, t.clone(), *star),
+            Some((t, true)) if !force => (norm_ref_num(t), false, t.clone(), true),
+            Some((t, false)) if is_named => (auto_num.clone(), true, auto_num.clone(), false),
+            Some((t, false)) if !force => (norm_ref_num(t), false, t.clone(), false),
             _ => (auto_num.clone(), true, auto_num.clone(), false),
         };
         for lbl in find_labels(&base) {
             refmap.insert(lbl, num_ref.clone());
+        }
+        if let Some(name) = &named_tag {
+            refmap.insert(name.clone(), num_ref.clone());
         }
         let size = h.size.clamp(5, 96);
         let kind = para_span
@@ -3238,17 +3270,23 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
         } else {
             format!("({})", tag_text)
         };
-        // 图内编号版 LaTeX（alt 元数据始终保留 \tag，便于再编辑与 refs）
-        let tagged_latex = if need_render {
+        // 图内编号版 LaTeX（alt 元数据始终保留 \tag，便于再编辑与 refs）；
+        // 命名编号的 alt 始终保留原始 \tag{名字}（即使 --force 也不改写名字）
+        let tagged_latex = if is_named {
+            h.latex.clone()
+        } else if need_render {
             format!("{}\\tag{{{}}}", base.trim_end(), auto_num)
         } else {
             h.latex.clone()
         };
         let mut layout = "unchanged";
         if need_render || can_align {
-            // 外置编号：图片只画公式本体（去掉顶层 \tag），编号作为段落文本用制表位右对齐
+            // 外置编号：图片只画公式本体（去掉顶层 \tag），编号作为段落文本用制表位右对齐；
+            // 命名编号回退图内编号时，图里画自动编号（图内才能显示数字），alt 仍存名字。
             let render_latex = if can_align {
                 base.trim_end().to_string()
+            } else if is_named {
+                format!("{}\\tag{{{}}}", base.trim_end(), auto_num)
             } else {
                 tagged_latex.clone()
             };
@@ -3290,7 +3328,10 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
         } else {
             kept += 1;
         }
-        numbers.push(json!({"index": i, "number": auto_num, "displayNumber": num_ref, "layout": layout}));
+        numbers.push(json!({
+            "index": i, "number": auto_num, "displayNumber": num_ref,
+            "named": is_named, "name": named_tag.clone(), "layout": layout
+        }));
     }
     if !dry_run {
         for i in (0..hits.len()).rev() {
@@ -3371,20 +3412,36 @@ fn cmd_refs(a: &Args) -> Result<Value, String> {
     let hits = scan_formulas(&ctx.doc_xml);
     let mut map: BTreeMap<String, String> = BTreeMap::new();
     let mut labels_without_number = 0usize;
+    let mut seq = 0usize;
     for h in &hits {
-        let (base, tag) = split_top_tag(&h.latex);
-        let labels = find_labels(&base);
-        if labels.is_empty() {
+        if !h.display {
             continue;
         }
-        match tag {
-            Some(t) => {
-                let num = norm_ref_num(&t);
-                for lbl in labels {
-                    map.insert(lbl, num.clone());
-                }
+        let (base, old_tag) = split_top_tag_ex(&h.latex);
+        let labels = find_labels(&base);
+        let Some((t, star)) = old_tag else {
+            if !labels.is_empty() {
+                labels_without_number += 1;
             }
-            None => labels_without_number += 1,
+            continue;
+        };
+        if star {
+            // \tag*{...} 字面标记：不参与顺序编号，只按原值刷新 label
+            let num = norm_ref_num(&t);
+            for lbl in labels {
+                map.insert(lbl, num.clone());
+            }
+            continue;
+        }
+        seq += 1;
+        let named = !is_numeric_tag(&t);
+        // 命名 \tag{名字} 显示顺序号；纯数字 \tag{3} 显示 3（但同样占一个顺序位）
+        let num = if named { seq.to_string() } else { norm_ref_num(&t) };
+        for lbl in labels {
+            map.insert(lbl, num.clone());
+        }
+        if named {
+            map.insert(t, num);
         }
     }
     let (xml2, n, unresolved) = update_ref_tokens(&ctx.doc_xml, &map, paren == "zh");
@@ -4059,6 +4116,26 @@ mod tests {
         assert_eq!(t2, Some(("1.2".to_string(), false)));
         let (_, t3) = split_top_tag_ex("x");
         assert!(t3.is_none());
+    }
+
+    #[test]
+    fn named_tag_is_not_numeric_and_split_keeps_name() {
+        // 1.7.0：\tag{名字} 是命名编号（纯数字才是手动固定编号），判定口径与任务窗格一致
+        assert!(is_numeric_tag("12"));
+        assert!(is_numeric_tag("1-1"));
+        assert!(is_numeric_tag("1.2"));
+        assert!(is_numeric_tag("（3）") == false);
+        assert!(!is_numeric_tag("energy"));
+        assert!(!is_numeric_tag("eq:energy"));
+        assert!(!is_numeric_tag("12a"));
+        assert!(!is_numeric_tag(""));
+        let (base, t) = split_top_tag_ex("E=mc^2 \\tag{energy}");
+        assert_eq!(base, "E=mc^2");
+        assert_eq!(t, Some(("energy".to_string(), false)));
+        let (_, t2) = split_top_tag_ex("x=1 \\tag*{A}");
+        assert_eq!(t2, Some(("A".to_string(), true)));
+        let (_, t3) = split_top_tag_ex("x=1 \\tag{1-2}");
+        assert_eq!(t3, Some(("1-2".to_string(), false)));
     }
 
     #[test]
