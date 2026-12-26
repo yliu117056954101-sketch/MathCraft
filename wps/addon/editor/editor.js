@@ -15,7 +15,9 @@
     symCat: 0,
     palTab: "tpl",
     display: false,
-    bracket: "en", // 编号括号样式：en=() / zh=（）（localStorage 持久化）
+    numBracket: "en", // 编号括号：en=() / zh=（）（localStorage 持久化 mathcraft.numberBracket）
+    refBracket: "en", // 引用括号：en=() / zh=（）（localStorage: mathcraft.refBracket，与编号分开）
+    refKind: "eq", // 引用类型：eq=带括号 (1) / ref=纯数字 1（localStorage: mathcraft.refKind）
     fontSize: 12,
     fontFollow: true, // 新建公式时跟随光标/选区文字的字号；点 A−/A+ 或载入已有公式则切为手动
     ctxBusy: false,
@@ -50,15 +52,16 @@
   /** 括号样式：en=英文圆括号 ( ) / zh=中文全角括号（ ）。
    *  1.7.2 起编号与引用分开配置（localStorage: mathcraft.numberBracket / mathcraft.refBracket）；
    *  旧版只有 numberBracket：迁移时引用默认跟随旧值。 */
-  function loadBrackets() {
-    let num = "en", ref = "en";
+  function loadFormats() {
+    let num = "en", ref = "en", refKind = "eq";
     try {
       const old = localStorage.getItem("mathcraft.numberBracket");
       num = old === "zh" ? "zh" : "en";
       const rv = localStorage.getItem("mathcraft.refBracket");
       ref = rv === "zh" ? "zh" : rv === "en" ? "en" : num;
+      refKind = localStorage.getItem("mathcraft.refKind") === "ref" ? "ref" : "eq";
     } catch (e) {}
-    return { num: num, ref: ref };
+    return { num: num, ref: ref, refKind: refKind };
   }
   function fmtNumber(tag, style) {
     return style === "zh" ? "（" + tag + "）" : "(" + tag + ")";
@@ -115,14 +118,12 @@
     const sel = $("selRefName");
     const hasTarget = !!(sel && !sel.disabled && sel.value);
     const canInsert = !!(state.bridge && typeof state.bridge.insertReference === "function");
-    for (const id of ["btnInsertRefEq", "btnInsertRefNum"]) {
-      const b = $(id);
-      if (b) b.disabled = !(canInsert && hasTarget);
-    }
+    const ib = $("btnInsertRef");
+    if (ib) ib.disabled = !(canInsert && hasTarget);
     const rb = $("btnRefreshRefs");
     if (rb) rb.disabled = !(state.bridge && typeof state.bridge.planReferences === "function");
   }
-  async function insertReference(type) {
+  async function insertReference() {
     const sel = $("selRefName");
     const name = sel ? sel.value : "";
     if (!name) {
@@ -142,6 +143,7 @@
       showError("找不到名字「" + name + "」对应的编号公式（确认公式已插入，且带 \\tag{" + name + "} 或 \\label{" + name + "}）", false);
       return;
     }
+    const type = state.refKind === "ref" ? "ref" : "eq";
     const text = MathCraftNumber.refText(type, num, state.refBracket);
     let res = null;
     try { res = await state.bridge.insertReference({ type: type, name: name, text: text }); }
@@ -304,23 +306,29 @@
       showError("重排编号失败：" + (e && e.message ? e.message : e), false);
     }
   }
-  // ---------- 格式设置（1.7.2）：编号括号与引用括号分开配置，单独设置界面 ----------
-  let draftBracket = { num: "en", ref: "en" };
+  // ---------- 格式设置（1.7.2 起）：编号括号、引用括号、引用类型（带括号/纯数字）在单独设置界面配置 ----------
+  let draftFormat = { num: "en", ref: "en", refKind: "eq" };
+  function refPreviewText(kind, bracket) {
+    return kind === "ref" ? "1" : fmtNumber("1", bracket);
+  }
   function renderSettings() {
-    const n = draftBracket.num === "zh" ? "zh" : "en";
-    const r = draftBracket.ref === "zh" ? "zh" : "en";
+    const n = draftFormat.num === "zh" ? "zh" : "en";
+    const r = draftFormat.ref === "zh" ? "zh" : "en";
+    const k = draftFormat.refKind === "ref" ? "ref" : "eq";
     const ne = $("setNumEn"), nz = $("setNumZh"), re = $("setRefEn"), rz = $("setRefZh");
     if (ne) ne.classList.toggle("active", n !== "zh");
     if (nz) nz.classList.toggle("active", n === "zh");
     if (re) re.classList.toggle("active", r !== "zh");
     if (rz) rz.classList.toggle("active", r === "zh");
-    const pn = $("setPvNum"), pr = $("setPvRef"), pv = $("setPvRefNum");
+    const ke = $("setRefKindEq"), kn = $("setRefKindNum");
+    if (ke) ke.classList.toggle("active", k !== "ref");
+    if (kn) kn.classList.toggle("active", k === "ref");
+    const pn = $("setPvNum"), pr = $("setPvRef");
     if (pn) pn.textContent = fmtNumber("1", n);
-    if (pr) pr.textContent = fmtNumber("1", r);
-    if (pv) pv.textContent = "1";
+    if (pr) pr.textContent = refPreviewText(k, r);
   }
   function openSettings() {
-    draftBracket = { num: state.numBracket, ref: state.refBracket };
+    draftFormat = { num: state.numBracket, ref: state.refBracket, refKind: state.refKind };
     renderSettings();
     const mask = $("settingsMask");
     if (mask) mask.hidden = false;
@@ -330,21 +338,26 @@
     if (mask) mask.hidden = true;
   }
   function saveSettings() {
-    const n = draftBracket.num === "zh" ? "zh" : "en";
-    const r = draftBracket.ref === "zh" ? "zh" : "en";
+    const n = draftFormat.num === "zh" ? "zh" : "en";
+    const r = draftFormat.ref === "zh" ? "zh" : "en";
+    const k = draftFormat.refKind === "ref" ? "ref" : "eq";
     state.numBracket = n;
     state.refBracket = r;
+    state.refKind = k;
     try {
       localStorage.setItem("mathcraft.numberBracket", n);
       localStorage.setItem("mathcraft.refBracket", r);
+      localStorage.setItem("mathcraft.refKind", k);
     } catch (e) {}
     closeSettings();
     updateChrome();
     refresh();
-    toast("已保存：编号 " + fmtNumber("1", n) + " · 引用 " + fmtNumber("1", r));
+    toast("已保存：编号 " + fmtNumber("1", n) + " · 引用 " + refPreviewText(k, r) + "（" + (k === "ref" ? "纯数字" : "带括号") + "）");
   }
-  function setDraftBracket(which, style) {
-    draftBracket[which] = style === "zh" ? "zh" : "en";
+  function setDraftFormat(which, val) {
+    if (which === "num") draftFormat.num = val === "zh" ? "zh" : "en";
+    else if (which === "ref") draftFormat.ref = val === "zh" ? "zh" : "en";
+    else if (which === "refKind") draftFormat.refKind = val === "ref" ? "ref" : "eq";
     renderSettings();
   }
 
@@ -1728,18 +1741,19 @@
     bind("btnSettingsClose", () => closeSettings());
     bind("btnSettingsCancel", () => closeSettings());
     bind("btnSettingsSave", () => saveSettings());
-    bind("btnSettingsReset", () => { draftBracket = { num: "en", ref: "en" }; renderSettings(); });
-    bind("setNumEn", () => setDraftBracket("num", "en"));
-    bind("setNumZh", () => setDraftBracket("num", "zh"));
-    bind("setRefEn", () => setDraftBracket("ref", "en"));
-    bind("setRefZh", () => setDraftBracket("ref", "zh"));
+    bind("btnSettingsReset", () => { draftFormat = { num: "en", ref: "en", refKind: "eq" }; renderSettings(); });
+    bind("setNumEn", () => setDraftFormat("num", "en"));
+    bind("setNumZh", () => setDraftFormat("num", "zh"));
+    bind("setRefEn", () => setDraftFormat("ref", "en"));
+    bind("setRefZh", () => setDraftFormat("ref", "zh"));
+    bind("setRefKindEq", () => setDraftFormat("refKind", "eq"));
+    bind("setRefKindNum", () => setDraftFormat("refKind", "ref"));
     const smask = $("settingsMask");
     if (smask) smask.addEventListener("click", (ev) => { if (ev.target === smask) closeSettings(); });
     bind("btnRenumber", () => startRenumber());
     bind("btnRenumApply", () => { if (pendingRefsPlan) applyRefsPlan(); else applyRenumber(); });
     bind("btnRenumCancel", () => { hideRenumConfirm(); toast("已取消"); });
-    bind("btnInsertRefEq", () => insertReference("eq"));
-    bind("btnInsertRefNum", () => insertReference("ref"));
+    bind("btnInsertRef", () => insertReference());
     bind("btnRefreshRefs", () => startRefreshRefs());
     const selRef = $("selRefName");
     if (selRef) selRef.addEventListener("change", updateRefButtons);
@@ -2182,9 +2196,10 @@
 
   async function init() {
     try {
-      const br0 = loadBrackets();
-      state.numBracket = br0.num;
-      state.refBracket = br0.ref;
+      const fm0 = loadFormats();
+      state.numBracket = fm0.num;
+      state.refBracket = fm0.ref;
+      state.refKind = fm0.refKind;
       const eqx = await window.Eqx.load("wasm/eqx_wasm.wasm");
       state.eqx = eqx;
       state.meta = eqx.meta();

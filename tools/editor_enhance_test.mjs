@@ -26,11 +26,12 @@ async function setSrc(v) {
   await page.waitForTimeout(120);
 }
 
-const setFormats = async (num, ref) => {
+const setFormats = async (num, ref, kind) => {
   await page.click('#btnSettings');
   await page.waitForTimeout(120);
   if (num === 'zh') await page.click('#setNumZh'); else await page.click('#setNumEn');
   if (ref === 'zh') await page.click('#setRefZh'); else await page.click('#setRefEn');
+  if (kind === 'ref') await page.click('#setRefKindNum'); else await page.click('#setRefKindEq');
   await page.click('#btnSettingsSave');
   await page.waitForTimeout(280);
 };
@@ -322,23 +323,25 @@ const pickRefName = async (name) => {
   await page.waitForTimeout(80);
 };
 await pickRefName('energy');
-await page.click('#btnInsertRefEq');
+await page.click('#btnInsertRef');
 await page.waitForTimeout(350);
 let refs11 = await getMockRefs();
 if (refs11.length !== 1 || refs11[0].type !== 'eq' || refs11[0].name !== 'energy' || refs11[0].text !== '(1)' || refs11[0].bookmark !== 'mc_e_1_energy') {
   fail('插入 (1) 引用不对: ' + JSON.stringify(refs11));
 }
-await pickRefName('force');
-await page.click('#btnInsertRefNum');
-await page.waitForTimeout(350);
 await pickRefName('energy');
-await page.click('#btnInsertRefEq');
+await page.click('#btnInsertRef');
+await page.waitForTimeout(350);
+// 引用类型在设置里改为「纯数字 1」后再插入
+await setFormats('en', 'en', 'ref');
+await pickRefName('force');
+await page.click('#btnInsertRef');
 await page.waitForTimeout(350);
 refs11 = await getMockRefs();
-if (refs11.length !== 3 || refs11[1].type !== 'ref' || refs11[1].text !== '2' || refs11[1].bookmark !== 'mc_r_1_force' || refs11[2].bookmark !== 'mc_e_2_energy' || refs11[2].text !== '(1)') {
+if (refs11.length !== 3 || refs11[1].bookmark !== 'mc_e_2_energy' || refs11[1].text !== '(1)' || refs11[2].type !== 'ref' || refs11[2].text !== '2' || refs11[2].bookmark !== 'mc_r_1_force') {
   fail('插入编号引用/第二个同名引用不对: ' + JSON.stringify(refs11));
 }
-console.log('11a) 选名字插入引用：energy→(1)、force→2；同名引用书签自动编号 mc_e_1_/mc_e_2_');
+console.log('11a) 选名字点「插入」：energy→(1) 两次；设置改纯数字后 force→2；同名书签自动编号');
 
 // 弄脏一处引用 → 刷新引用先出确认条 → 应用恢复
 await page.evaluate(() => { window.__formulaEditor.mock.refs[0].text = '(9)'; });
@@ -353,13 +356,13 @@ if (refs11[0].text !== '(1)') fail('刷新引用后应恢复 (1): ' + JSON.strin
 console.log('11b) 刷新引用：先预览 (9) → (1)，确认后只改书签范围引用文本');
 
 // 编号英文、引用中文（分开配置）：引用应为全角（1）
-await setFormats('en', 'zh');
+await setFormats('en', 'zh', 'eq');
 await pickRefName('energy');
-await page.click('#btnInsertRefEq');
+await page.click('#btnInsertRef');
 await page.waitForTimeout(350);
 refs11 = await getMockRefs();
 if (refs11.length !== 4 || refs11[3].text !== '（1）' || refs11[3].bookmark !== 'mc_e_3_energy') fail('中文括号引用不对: ' + JSON.stringify(refs11));
-await setFormats('en', 'en');
+await setFormats('en', 'en', 'eq');
 console.log('11c) 编号英文/引用中文：插入引用显示（1），书签 mc_e_3_energy');
 
 // 引用目标不存在（公式改名/删除）：刷新给出未解析提示，不改引用文本
@@ -384,11 +387,14 @@ let st12 = await page.evaluate(() => ({
   numZh: document.getElementById('setNumZh').classList.contains('active'),
   refEn: document.getElementById('setRefEn').classList.contains('active'),
   refZh: document.getElementById('setRefZh').classList.contains('active'),
+  kindEq: document.getElementById('setRefKindEq').classList.contains('active'),
+  kindNum: document.getElementById('setRefKindNum').classList.contains('active'),
+  hasOldBtn: !!document.getElementById('btnInsertRefEq') || !!document.getElementById('btnInsertRefNum'),
+  hasInsert: !!document.getElementById('btnInsertRef'),
   pvNum: document.getElementById('setPvNum').textContent,
   pvRef: document.getElementById('setPvRef').textContent,
-  pvRaw: document.getElementById('setPvRefNum').textContent,
 }));
-if (st12.hidden || !st12.numEn || st12.numZh || !st12.refEn || st12.refZh || st12.pvNum !== '(1)' || st12.pvRef !== '(1)' || st12.pvRaw !== '1') {
+if (st12.hidden || !st12.numEn || st12.numZh || !st12.refEn || st12.refZh || !st12.kindEq || st12.kindNum || st12.hasOldBtn || !st12.hasInsert || st12.pvNum !== '(1)' || st12.pvRef !== '(1)') {
   fail('设置界面初始状态不对: ' + JSON.stringify(st12));
 }
 await page.click('#setNumZh');
@@ -424,9 +430,10 @@ const st12d = await page.evaluate(() => ({
   maskHidden: document.getElementById('settingsMask').hidden,
   num: window.__formulaEditor.numBracket, ref: window.__formulaEditor.refBracket,
   ns: localStorage.getItem('mathcraft.numberBracket'), rs: localStorage.getItem('mathcraft.refBracket'),
+  kind: window.__formulaEditor.refKind, ks: localStorage.getItem('mathcraft.refKind'),
   hint: document.getElementById('numHint').textContent,
 }));
-if (!st12d.maskHidden || st12d.num !== 'zh' || st12d.ref !== 'en' || st12d.ns !== 'zh' || st12d.rs !== 'en' || !st12d.hint.includes('编号 （1）') || !st12d.hint.includes('引用 (1)')) {
+if (!st12d.maskHidden || st12d.num !== 'zh' || st12d.ref !== 'en' || st12d.ns !== 'zh' || st12d.rs !== 'en' || st12d.kind !== 'eq' || st12d.ks !== 'eq' || !st12d.hint.includes('编号 （1）') || !st12d.hint.includes('引用 (1)')) {
   fail('保存分离配置不对: ' + JSON.stringify(st12d));
 }
 await newFormula('x=a+b \\tag{fmtProbe}');
@@ -435,7 +442,7 @@ await page.waitForTimeout(600);
 let it12 = await getMockItems();
 if (it12.length !== 1 || it12[0].numberText !== '（1）') fail('编号中文格式不生效: ' + JSON.stringify(it12));
 await pickRefName('fmtProbe');
-await page.click('#btnInsertRefEq');
+await page.click('#btnInsertRef');
 await page.waitForTimeout(350);
 let refs12 = await getMockRefs();
 if (refs12.length !== 1 || refs12[0].text !== '(1)' || refs12[0].bookmark !== 'mc_e_1_fmtProbe') {
@@ -454,13 +461,41 @@ const st12e = await page.evaluate(() => ({
   pvRef: document.getElementById('setPvRef').textContent,
   numEn: document.getElementById('setNumEn').classList.contains('active'),
   refEn: document.getElementById('setRefEn').classList.contains('active'),
+  kindEq: document.getElementById('setRefKindEq').classList.contains('active'),
 }));
-if (st12e.pvNum !== '(1)' || st12e.pvRef !== '(1)' || !st12e.numEn || !st12e.refEn) fail('恢复默认预览不对: ' + JSON.stringify(st12e));
+if (st12e.pvNum !== '(1)' || st12e.pvRef !== '(1)' || !st12e.numEn || !st12e.refEn || !st12e.kindEq) fail('恢复默认预览不对: ' + JSON.stringify(st12e));
 await page.click('#btnSettingsSave');
 await page.waitForTimeout(300);
 const st12f = await page.evaluate(() => ({ num: window.__formulaEditor.numBracket, ref: window.__formulaEditor.refBracket, ns: localStorage.getItem('mathcraft.numberBracket'), rs: localStorage.getItem('mathcraft.refBracket') }));
 if (st12f.num !== 'en' || st12f.ref !== 'en' || st12f.ns !== 'en' || st12f.rs !== 'en') fail('恢复默认保存不对: ' + JSON.stringify(st12f));
 console.log('12c) 恢复默认：编号/引用均回英文并保存');
+
+// 引用类型=纯数字：设置预览变 1，插入引用显示 1（忽略引用括号设置）
+await page.click('#btnSettings');
+await page.waitForTimeout(120);
+await page.click('#setRefZh');
+await page.click('#setRefKindNum');
+await page.waitForTimeout(120);
+const st12k = await page.evaluate(() => ({
+  pvNum: document.getElementById('setPvNum').textContent,
+  pvRef: document.getElementById('setPvRef').textContent,
+  kindNum: document.getElementById('setRefKindNum').classList.contains('active'),
+  refZh: document.getElementById('setRefZh').classList.contains('active'),
+}));
+if (st12k.pvNum !== '(1)' || st12k.pvRef !== '1' || !st12k.kindNum || !st12k.refZh) fail('纯数字引用类型预览不对: ' + JSON.stringify(st12k));
+await page.click('#btnSettingsSave');
+await page.waitForTimeout(300);
+const st12k2 = await page.evaluate(() => ({ kind: window.__formulaEditor.refKind, ks: localStorage.getItem('mathcraft.refKind'), ref: window.__formulaEditor.refBracket }));
+if (st12k2.kind !== 'ref' || st12k2.ks !== 'ref' || st12k2.ref !== 'zh') fail('纯数字引用类型保存不对: ' + JSON.stringify(st12k2));
+await pickRefName('fmtProbe');
+await page.click('#btnInsertRef');
+await page.waitForTimeout(350);
+const refs12k = await getMockRefs();
+if (refs12k.length !== 2 || refs12k[1].type !== 'ref' || refs12k[1].text !== '1' || refs12k[1].bookmark !== 'mc_r_1_fmtProbe') {
+  fail('纯数字引用插入不对（应显示 1 且带 mc_r_ 书签）: ' + JSON.stringify(refs12k));
+}
+console.log('12e) 引用类型=纯数字：设置预览为 1，插入引用显示 1（忽略引用中文括号），书签 mc_r_1_');
+await setFormats('en', 'en', 'eq');
 
 // 旧存储迁移：只有 old numberBracket=zh、没有 refBracket → 重载后两者都 zh
 await page.evaluate(() => {
@@ -470,8 +505,8 @@ await page.evaluate(() => {
 await page.reload({ waitUntil: 'load' });
 await page.waitForFunction('window.__formulaReady === true', null, { timeout: 10000 });
 await page.waitForTimeout(250);
-const st12g = await page.evaluate(() => ({ num: window.__formulaEditor.numBracket, ref: window.__formulaEditor.refBracket }));
-if (st12g.num !== 'zh' || st12g.ref !== 'zh') fail('旧存储迁移应让引用跟随编号: ' + JSON.stringify(st12g));
+const st12g = await page.evaluate(() => ({ num: window.__formulaEditor.numBracket, ref: window.__formulaEditor.refBracket, kind: window.__formulaEditor.refKind }));
+if (st12g.num !== 'zh' || st12g.ref !== 'zh' || st12g.kind !== 'eq') fail('旧存储迁移应让引用跟随编号、类型默认带括号: ' + JSON.stringify(st12g));
 await page.evaluate(() => {
   localStorage.setItem('mathcraft.numberBracket', 'en');
   localStorage.setItem('mathcraft.refBracket', 'en');
