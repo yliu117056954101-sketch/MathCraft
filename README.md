@@ -5,7 +5,7 @@ MathCraft 是一个本地离线的公式编辑器：**LaTeX 源码输入 + 实�
 
 - 引擎内核（`engine/`）是纯 Rust 的 `eqx` crate：LaTeX 子集解析 → 排版 → 渲染 PNG；可被其它外壳复用。
 - WPS 版外壳在 `wps/`：`eqx → WASM`、任务窗格网页、管理页、本地服务（127.0.0.1:8799）、托盘程序（`wps/tray`）、离线安装器。
-- 当前版本：**1.7.6**（`v1.7.6` tag）。
+- 当前版本：**1.8.0**（`v1.8.0` tag）。
 - **PES 绑定**：`project-id: 1512b8`（本地专家库 `1512b8-MathCraft`，一项目一专家）。
 
 ## 背景：为什么会有 MathCraft
@@ -90,13 +90,13 @@ MathCraft/
 
 ## 安装 / 卸载
 
-- 安装（先完全退出 WPS）：`MathCraft-Setup-1.7.6.exe`（静默：`--silent`）。
+- 安装（先完全退出 WPS）：`MathCraft-Setup-1.8.0.exe`（静默：`--silent`）。
   - 解到 `%LOCALAPPDATA%\MathCraft`；写 `%APPDATA%\kingsoft\wps\jsaddons\publish.xml`（加载项名 `MathCraftWps`，旧条目清掉）；
   - 注册开机自启 `HKCU\...\Run\MathCraftService`；拉起本地服务 8799；开启 WPS 文字「显示功能区分组名」（保证自定义选项卡与内置选项卡等高）。
 - 卸载（任一方式）：
   - **Windows 设置 → 应用 → 已安装的应用 → MathCraft 公式编辑器 → 卸载**（安装器已登记当前用户的卸载入口，无需管理员）；
   - 运行 `%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd`；
-  - 或 `MathCraft-Setup-1.7.6.exe --uninstall`（静默加 `--silent`）。
+  - 或 `MathCraft-Setup-1.8.0.exe --uninstall`（静默加 `--silent`）。
   卸载会停止 8799 服务、删开机自启 `MathCraftService`、从 `publish.xml` 移除 `MathCraftWps`、注销卸载入口并删除 `%LOCALAPPDATA%\MathCraft`；WPS 下次打开不再加载 MathCraft。
 - 浏览器本地预览（不需要 WPS）：
   ```bash
@@ -110,22 +110,22 @@ MathCraft/
 把下面整段直接复制给另一台 Windows 电脑上的 AI agent（能执行命令行/下载文件即可）：
 
 ```text
-请帮我在这台 Windows 电脑上安装 MathCraft 1.7.6（WPS 文字公式编辑器加载项）。步骤：
+请帮我在这台 Windows 电脑上安装 MathCraft 1.8.0（WPS 文字公式编辑器加载项）。步骤：
 1）确认已安装 WPS 文字；
 2）彻底结束所有 WPS 进程（wps.exe、wpscloudsvr.exe、promecefpluginhost.exe，
    可用 taskkill /F /IM xxx /T，或提示用户手动退出；wpscloudsvr 可能被守护进程再次拉起，
    稍等几秒再结束一次并确认进程已清零；若 WPS 里有未保存文档请先提醒用户保存）；
 3）打开 Release 页下载安装包：
-   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.7.6
-   下载 MathCraft-Setup-1.7.6.exe（或 MathCraft-1.7.6-offline.zip 解压出 exe、CLI 和使用说明）；
-4）运行 MathCraft-Setup-1.7.6.exe --silent 静默安装（也可去掉 --silent 双击走图形界面），
+   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.8.0
+   下载 MathCraft-Setup-1.8.0.exe（或 MathCraft-1.8.0-offline.zip 解压出 exe、CLI 和使用说明）；
+4）运行 MathCraft-Setup-1.8.0.exe --silent 静默安装（也可去掉 --silent 双击走图形界面），
    等待约 10 秒；
 5）验证：curl http://127.0.0.1:8799/health 返回 {"ok":true,"name":"MathCraft",...}；
-   确认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.7.6；
+   确认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.8.0；
    确认 %APPDATA%\kingsoft\wps\jsaddons\publish.xml 含 MathCraftWps；
 6）启动 WPS 文字，若弹出加载项信任提示选信任/允许（对话框默认按钮就是「确定」，按 Enter 即可）；
    若功能区还没出现「MathCraft」选项卡，完全退出 WPS 后重新打开一次文档；
-   确认功能区出现「MathCraft」选项卡，点「插入/编辑公式」能打开任务窗格（标题含 v1.7.6）。
+   确认功能区出现「MathCraft」选项卡，点「插入/编辑公式」能打开任务窗格（标题含 v1.8.0）。
 如果失败，把报错输出和 %LOCALAPPDATA%\MathCraft\service.log 末尾 20 行发给我。
 ```
 
@@ -150,7 +150,10 @@ node baseline_safety_test.mjs   # 纯 Node 假 WPS：行内基线只改图片单
 node font_follow_test.mjs       # 纯 Node 假 WPS：跟随段落字号取值（10.5pt/混合选区/前后字符/段落/样式回退）
 node manage_ui_test.mjs         # Playwright：管理界面（版本/更新开关/诊断/欢迎页/卸载确认/窄屏）
 node script_metrics_test.mjs    # 普通侧上下标垂直定位回归（CLI render 指标：below/height/position 与字号等比）
+node mcp_test.mjs               # MCP stdio 服务（1.8.0）：initialize/tools/list/tools/call、写保护、render 图片、docx 流程
 ```
+
+MCP 测试需先 `cargo build --offline -p mathcraft-cli`（或设置 `MATHCRAFT_CLI` 指向已构建的 exe）。
 
 真机验证：`tools/wpsgui.py` 提供窗口定位/点击/截图辅助，配合 `os.startfile` 打开测试文档
 （如 `E:\_liuyang\_workspace\wc_formula_test\inline\wps_test.docx`），在 WPS 里点「MathCraft」选项卡 →
@@ -464,7 +467,7 @@ WPS 的 Web 加载项按需异步挂载：残留旧 `wps.exe`（尤其无窗口�
 - 联网（1.4.1 起）：不调用外部 `curl.exe`，用内置 HTTPS 客户端依次尝试 **直连 → 环境代理**（`HTTPS_PROXY`/`ALL_PROXY` 等）**→ 系统代理**（Windows「Internet 选项」`ProxyEnable`/`ProxyServer`），任一可用即成功并记忆该方式。全部失败时面板 `message` 会列出每种方式各自的原因（例如直连超时、某代理连不上、环境代理变量无法解析），完整记录写入 `service.log`。
 - 服务接口：`GET /update/status`、`POST /update/config|check|download|install`；设置存 `%LOCALAPPDATA%\MathCraft\update.json`，安装包存 `updates\`。
 - CLI：`mathcraft-cli update`（状态）、`update --check|--download|--install`、`update --auto-check on|off --auto-download on|off --auto-install on|off`、`--skip VER / --clear-skip`。
-- 注意：从 1.3.3 及更早版本升级，需先手动安装一次 1.7.6（旧版无更新接口）；1.4.0 若有更新检查报 `curl 退出码 5` 的环境问题、或 ≤1.4.1 曾被行内基线的 `w:position` 残留影响，也直接手动装 1.7.6 即可。需要能访问 GitHub（或其可用代理）。
+- 注意：从 1.3.3 及更早版本升级，需先手动安装一次 1.8.0（旧版无更新接口）；1.4.0 若有更新检查报 `curl 退出码 5` 的环境问题、或 ≤1.4.1 曾被行内基线的 `w:position` 残留影响，也直接手动装 1.8.0 即可。需要能访问 GitHub（或其可用代理）。
 
 ## 无窗口写入：mathcraft-cli（给 agent / 自动化）
 
@@ -490,6 +493,39 @@ mathcraft-cli render  --latex "x^2+y^2" --out f.png
 - 表格：`list` 列出表格内公式并带 `inTable/row/col`；`replace` 可按 `--index` 或 `--match` 替换表格内公式。
 - 修复旧版残留/补齐基线：`mathcraft-cli fix-baseline --docx in.docx --out out.docx`（或 `--in-place`）：删除正文文字 run / 段落标记（`w:pPr/w:rPr`）上被 ≤1.4.1 编辑器误写的 `w:position`，并按公式深度改正每个公式 run 的 `w:position`（行内/行间都写负值），原本已正确的公式 run 不动；输出统计 JSON（`formulaRunsFixed` 只计实际补写/改正的公式 run，`displayPositionAdded` / `inlinePositionAdded` 为原先无 position 或为 0、本次补齐的行间/行内公式数，`removedPositions` 只计真正删除的旧标签，`message` 为中文摘要）。
 - 限制：只改磁盘文件（WPS 正开着的文档先关闭/另存再改）；合并单元格按实际格子（不是 gridSpan 列号）计列。
+- 给 AI 客户端标准接入：`mathcraft-cli.exe mcp`（见下节「MCP 接入」）。
+
+## MCP 接入（给 AI 客户端 / agent，1.8.0 起）
+
+不需要单独的 exe：同一个 `mathcraft-cli.exe` 加 `mcp` 子命令，就是一个标准 MCP **stdio server**（换行分隔 JSON-RPC 2.0；stdout 只写协议、日志走 stderr；stdin 关闭即退出），内部调用既有 CLI 子命令，原有 CLI 命令与参数行为不变。
+
+**客户端配置**（`mcp.json`；把路径换成实际用户名，或 `%LOCALAPPDATA%` 展开后的绝对路径）：
+
+```json
+{
+  "mcpServers": {
+    "mathcraft": {
+      "command": "C:////Users////<你的用户名>////AppData////Local////MathCraft////mathcraft-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**暴露的工具**（6 个，少而稳）：
+
+| 工具 | 类型 | 作用 / 主要参数 |
+|---|---|---|
+| `mathcraft_list` | 只读 | 列出 `.docx` 里公式（LaTeX/字号/行内行间/基线/外置编号段）并返回基线汇总；`docx` |
+| `mathcraft_check` | 只读 | 只返回公式数量与 `baseline` 是否需修复；`docx` |
+| `mathcraft_render` | 只读 | LaTeX → PNG/SVG；`latex`、`out`（可省，写临时目录）、`format`、`display`、`size`、`maxWidthEm`、`returnImage` |
+| `mathcraft_number` | 写入 | 编号重排；`docx` + `out` 或 `inPlace:true`（二选一，默认只写新文件）；`style`、`sep`、`start`、`paren`、`force`、`updateRefs`、`dryRun` |
+| `mathcraft_refs` | 写入 | 刷新 `{ref:name}/{eqref:name}`；`docx`、`paren`、`out`/`inPlace`/`dryRun` |
+| `mathcraft_tex2formula` | 写入 | 正文 LaTeX 定界符批量转公式；`docx`、`size`、`out`/`inPlace`/`dryRun` |
+
+- 安全边界：写入类默认必须给 `out`（只写新文件）或 `dryRun:true`；只有显式 `inPlace:true` 才覆盖原文档（且不能与 `out` 同时给）；不暴露需要操作 WPS GUI/窗口的能力。
+- `tools/call` 的业务失败（缺文件、参数不合法、CLI 报错）返回 `isError: true` 的可读中文文本；未知工具返回 JSON-RPC `-32602`。
+- `--help` 里也会列出 `mcp` 子命令；客户端看到的工具描述与 JSON Schema 由服务端 `tools/list` 提供。
 
 ## 复用引擎（给 WordCraft 等）
 
@@ -500,4 +536,4 @@ mathcraft-cli render  --latex "x^2+y^2" --out f.png
 ## 版本约定
 
 - 版本号三处同步：`wps/installer/Cargo.toml`、`wps/service/Cargo.toml`、`wps/addon/package.json`（以及窗格标题/安装器 `VERSION`）。
-- 每次发版：改版本 → `tools\build-wps.ps1` → 打 zip → commit + tag（如 `v1.7.6`）。
+- 每次发版：改版本 → `tools\build-wps.ps1` → 打 zip → commit + tag（如 `v1.8.0`）。

@@ -21,12 +21,14 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod mcp;
+
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.7.6";
+const VERSION: &str = "1.8.0";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -46,6 +48,10 @@ fn run(args: &[String]) -> i32 {
         return 0;
     }
     let cmd = args[0].as_str();
+    if cmd == "mcp" {
+        // 1.8.0：标准 MCP stdio server（JSON-RPC 2.0；工具复用现有 CLI 子命令）
+        return mcp::serve();
+    }
     let rest = &args[1..];
     let a = match Args::parse(rest) {
         Ok(a) => a,
@@ -69,7 +75,7 @@ fn run(args: &[String]) -> i32 {
         "doctor" => cmd_doctor(&a),
         "pane" => cmd_pane(&a),
         _ => Err(format!(
-            "未知命令：{}（可用：list / insert / replace / redraw / retex / tex2formula / number / refs / render / fix-baseline / update / doctor / pane）",
+            "未知命令：{}（可用：list / insert / replace / redraw / retex / tex2formula / number / refs / render / fix-baseline / update / doctor / pane / mcp）",
             cmd
         )),
     };
@@ -125,6 +131,10 @@ fn print_help() {
   mathcraft-cli doctor  [--zip [FILE]] [--docx FILE]
                             加载项/服务诊断（人话结论；--zip 同时导出诊断包；--docx 顺带检查该文档公式基线）
   mathcraft-cli pane    [--dry-run]      独立预览：不依赖 ribbon，用默认浏览器打开公式编辑器
+  mathcraft-cli mcp                       以 MCP（Model Context Protocol）stdio 服务运行：从标准输入读 JSON-RPC 2.0、
+                                          标准输出回响应；提供工具 mathcraft_list / mathcraft_check / mathcraft_render（只读）、
+                                          mathcraft_number / mathcraft_refs / mathcraft_tex2formula（写入，默认写 out 新文件，
+                                          inPlace=true 才覆盖原文档）；客户端配置 command=mathcraft-cli.exe args=["mcp"] 即可
 
 更新（调用本机 MathCraft 服务 http://127.0.0.1:8799 的 /update/* 接口，无需打开 WPS）：
   · update                查看当前版本、最新版本、下载/安装状态与更新设置

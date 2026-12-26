@@ -1,5 +1,12 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.7.6 · Windows 64 位 · 离线安装包
+版本 1.8.0 · Windows 64 位 · 离线安装包
+
+1.8.0 更新要点（mathcraft-cli 增加 MCP 子命令，标准接入 AI 客户端）
+  · `mathcraft-cli.exe mcp` 是标准 MCP（Model Context Protocol）stdio server，无需另装 exe；
+    客户端（WorkBuddy 等）的 mcp.json 配置 command 指向 mathcraft-cli.exe、args 填 ["mcp"] 即可。
+  · 工具（6 个）：只读 mathcraft_list / mathcraft_check / mathcraft_render；写入 mathcraft_number /
+    mathcraft_refs / mathcraft_tex2formula。写入类默认必须指定 out（写新副本）或 dryRun=true，
+    只有显式 inPlace=true 才覆盖原文档；不暴露依赖 WPS 窗口的能力。原有 CLI 命令与参数不变。
 
 1.7.6 更新要点（更新「编号和引用」合并为一键）
   · 更新行只留一个按钮「更新编号和引用」：先扫描文档并在确认条预览，确认条里可分别勾选「编号」「引用」
@@ -591,8 +598,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.7.6 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.7.6。
+  update --skip 1.8.0 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.0。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
