@@ -137,9 +137,15 @@
 
     async planReferences(opts) {
       const bracket = opts && opts.bracket === "zh" ? "zh" : "en";
-      const plan = await this.planNumbering({ bracket });
-      if (!plan.ok) return plan;
-      const names = plan.names || {};
+      // 1.7.6：可传入「编号更新后」的 names（来自 planNumbering），这样编号+引用一起更新时引用预览按新编号算
+      let names;
+      if (opts && opts.names && typeof opts.names === "object") {
+        names = opts.names;
+      } else {
+        const plan = await this.planNumbering({ bracket });
+        if (!plan.ok) return plan;
+        names = plan.names || {};
+      }
       const changes = [];
       const unresolved = [];
       let total = 0;
@@ -986,9 +992,15 @@
       if (!doc) return { ok: false, message: "当前没有活动的 WPS 文档", changes: [] };
       if (!doc.Bookmarks) return { ok: false, message: "当前 WPS 环境不支持书签，无法刷新引用", changes: [] };
       const bracket = opts && opts.bracket === "zh" ? "zh" : "en";
-      const plan = await this.planNumbering({ bracket: bracket });
-      if (!plan.ok) return plan;
-      const names = plan.names || {};
+      // 1.7.6：可传入「编号更新后」的 names（来自 planNumbering）；否则按文档当前编号计划
+      let names;
+      if (opts && opts.names && typeof opts.names === "object") {
+        names = opts.names;
+      } else {
+        const plan = await this.planNumbering({ bracket: bracket });
+        if (!plan.ok) return plan;
+        names = plan.names || {};
+      }
       const raw = this._listRefBookmarks(doc);
       const changes = [];
       const unresolved = [];

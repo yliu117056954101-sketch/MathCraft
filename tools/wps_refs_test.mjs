@@ -231,4 +231,21 @@ function makeBridge(doc) {
   console.log("5) 无书签环境：插入文本并提示不会自动更新；刷新返回「不支持书签」");
 }
 
+// 6) planReferences 可传入编号更新后的 names（1.7.6 合并更新预览用）
+{
+  const env = makeTextDoc("见 ");
+  env.setCaret(env.content.length);
+  const bridge = makeBridge(env);
+  bridge.setNames({ energy: "1" });
+  await bridge.insertReference({ type: "eq", name: "energy", text: "(1)" });
+  const pNew = await bridge.planReferences({ bracket: "zh", names: { energy: "2" } });
+  assert.equal(pNew.ok, true);
+  assert.equal(pNew.changes.length, 1);
+  assert.equal(pNew.changes[0].newText, "（2）");
+  const pCur = await bridge.planReferences({ bracket: "zh" });
+  assert.equal(pCur.changes.length, 1);
+  assert.equal(pCur.changes[0].newText, "（1）", "不传 names 按当前编号");
+  console.log("6) planReferences 支持传入编号更新后的 names：按新编号预览（（2）），不传则按当前编号（（1））");
+}
+
 console.log("WPS REFS TEST PASSED");

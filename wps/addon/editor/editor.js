@@ -128,8 +128,6 @@
     const canInsert = !!(state.bridge && typeof state.bridge.insertReference === "function");
     const ib = $("btnInsertRef");
     if (ib) ib.disabled = !(canInsert && hasTarget);
-    const rb = $("btnRefreshRefs");
-    if (rb) rb.disabled = !(state.bridge && typeof state.bridge.planReferences === "function");
   }
   async function insertReference() {
     const sel = $("selRefName");
@@ -173,109 +171,196 @@
       return plan;
     } catch (e) { return null; }
   }
-  let pendingRenumPlan = null;
-  let pendingRefsPlan = null;
+  let pendingUpdPlan = null; // { num: 编号计划|null, ref: 引用计划|null }：待确认的更新计划
   function hideRenumConfirm() {
-    pendingRenumPlan = null;
-    pendingRefsPlan = null;
+    pendingUpdPlan = null;
     const box = $("renumConfirm");
     if (box) box.hidden = true;
   }
-  async function startRenumber() {
-    if (!state.bridge || typeof state.bridge.planNumbering !== "function") {
-      toast("当前模式不支持自动编号");
-      return;
-    }
-    let plan = null;
-    try {
-      plan = await state.bridge.planNumbering({ bracket: state.numBracket });
-    } catch (e) {
-      showError("扫描编号失败：" + (e && e.message ? e.message : e), false);
-      return;
-    }
-    if (!plan || !plan.ok) {
-      showError((plan && plan.message) || "扫描编号失败", false);
-      return;
-    }
-    applyNumberCache(plan);
-    if (!plan.total) {
-      toast("文档里没有带 \\tag 的外置编号公式");
-      refresh();
-      return;
-    }
-    if (!plan.changes || !plan.changes.length) {
-      toast("编号已是最新（共 " + plan.total + " 个编号公式）");
-      refresh();
-      return;
-    }
-    pendingRenumPlan = plan;
-    const box = $("renumConfirm"), txt = $("renumText");
-    const preview = plan.changes.slice(0, 3).map((c) => (c.oldText || "(空)") + " → " + c.newText).join("、");
-    let msg = "将更新 " + plan.changes.length + " / " + plan.total + " 个编号（" + preview + (plan.changes.length > 3 ? " 等" : "") + "）";
-    if (plan.duplicates && plan.duplicates.length) msg += "；名字重复：" + plan.duplicates.slice(0, 3).join("、");
-    if (plan.skippedCount) msg += "；另有 " + plan.skippedCount + " 处无法识别，将跳过";
-    msg += "。只改外置编号文本，不改源码与正文。";
-    pendingRefsPlan = null;
-    txt.textContent = msg;
-    box.hidden = false;
+  function setUpdChk(id, on, ok) {
+    const lbl = $(id === "chkUpdNum" ? "lblUpdNum" : "lblUpdRef");
+    const cb = $(id);
+    if (!cb) return;
+    cb.disabled = !ok;
+    cb.checked = !!ok && !!on;
+    if (lbl) lbl.classList.toggle("off", !ok);
   }
-  async function startRefreshRefs() {
-    if (!state.bridge || typeof state.bridge.planReferences !== "function") {
-      toast("当前模式不支持刷新引用");
-      return;
+  // 1.7.6：合并更新入口——扫描编号（按顺序计划）与引用（按编号更新后的名字表预览），
+  // 确认条里可分别勾选「编号」「引用」，应用前不写入；默认都勾（自动更新引用关闭且编号有变化时引用默认不勾）
+  async function startUpdateAll() {
+    const bridge = state.bridge;
+    const canNum = !!(bridge && typeof bridge.planNumbering === "function");
+    const canRef = !!(bridge && typeof bridge.planReferences === "function");
+    if (!canNum && !canRef) { toast("当前模式不支持更新编号与引用"); return; }
+    let numPlan = null;
+    if (canNum) {
+      try { numPlan = await bridge.planNumbering({ bracket: state.numBracket }); }
+      catch (e) { showError("扫描编号失败：" + (e && e.message ? e.message : e), false); return; }
+      if (!numPlan || !numPlan.ok) { showError((numPlan && numPlan.message) || "扫描编号失败", false); return; }
+      applyNumberCache(numPlan);
     }
-    let plan = null;
-    try { plan = await state.bridge.planReferences({ bracket: state.refBracket }); }
-    catch (e) { showError("扫描引用失败：" + (e && e.message ? e.message : e), false); return; }
-    if (!plan || !plan.ok) {
-      showError((plan && plan.message) || "扫描引用失败", false);
-      return;
+    const numChanges = numPlan ? (numPlan.changes || []) : [];
+    const numAvail = numChanges.length > 0;
+    let refPlan = null, refErr = null;
+    if (canRef) {
+      try { refPlan = await bridge.planReferences({ bracket: state.refBracket, names: (numPlan && numPlan.names) || undefined }); }
+      catch (e) { refErr = e && e.message ? e.message : String(e); refPlan = null; }
+      if (refPlan && refPlan.ok && refPlan.names) applyNumberCache({ names: refPlan.names });
+    } else {
+      refErr = "当前模式不支持";
     }
-    if (plan.names) applyNumberCache({ names: plan.names });
-    if (!plan.total) {
-      toast("文档里还没有 MathCraft 引用（用「(1)」或「1」按钮在正文光标处插入）");
-      return;
-    }
-    if (!plan.changes || !plan.changes.length) {
-      if (plan.unresolved && plan.unresolved.length) {
-        showError("有引用找不到对应公式名字：" + plan.unresolved.slice(0, 3).map((u) => u.name).join("、") + "（未改动）", false);
-        toast("引用已是最新，但有 " + plan.unresolved.length + " 处找不到名字");
+    const refOk = !!(refPlan && refPlan.ok);
+    const refChanges = refOk ? (refPlan.changes || []) : [];
+    const refUnresolved = refOk ? (refPlan.unresolved || []) : [];
+    const refAvail = refChanges.length > 0;
+    if (!numAvail && !refAvail) {
+      // 先 refresh 再写提示：refresh 可能清空错误条
+      await refresh();
+      if (refUnresolved.length) {
+        showError("有引用找不到对应公式名字：" + refUnresolved.slice(0, 3).map((u) => u.name).join("、") + "（未改动）", false);
+        toast("编号与引用都已是最新，但有 " + refUnresolved.length + " 处找不到名字");
+      } else if (numPlan && !numPlan.total && (!refOk || !refPlan.total)) {
+        showError("", false);
+        toast("文档里还没有带 \\tag 的外置编号公式或书签引用");
+      } else if (refErr) {
+        showError("编号已是最新；引用无法扫描：" + refErr, false);
+        toast("编号已是最新；引用无法扫描");
       } else {
         showError("", false);
-        toast("引用已是最新");
+        toast("编号与引用都已是最新");
       }
       return;
     }
-    pendingRenumPlan = null;
-    pendingRefsPlan = plan;
+    pendingUpdPlan = { num: numAvail ? numPlan : null, ref: refAvail ? refPlan : null };
+    // 默认勾选：编号有变化就勾；引用有变化且（没关「自动更新引用」或编号本身无变化）就勾
+    const refDefault = refAvail && (state.autoRefs || !numAvail);
+    setUpdChk("chkUpdNum", numAvail, numAvail);
+    setUpdChk("chkUpdRef", refDefault, refAvail);
+    const numTxt = numPlan ? (numPlan.total || 0) : 0;
+    const parts = [];
+    if (numAvail) {
+      const pv = numChanges.slice(0, 3).map((c) => (c.oldText || "(空)") + " → " + c.newText).join("、");
+      let s = "将更新 " + numChanges.length + " / " + numTxt + " 个编号（" + pv + (numChanges.length > 3 ? " 等" : "") + "）";
+      if (numPlan.duplicates && numPlan.duplicates.length) s += "，名字重复：" + numPlan.duplicates.slice(0, 3).join("、");
+      if (numPlan.skippedCount) s += "，另有 " + numPlan.skippedCount + " 处无法识别，将跳过";
+      parts.push(s);
+    } else {
+      parts.push("编号已是最新（" + numTxt + " 个）");
+    }
+    if (refAvail) {
+      const pv = refChanges.slice(0, 3).map((c) => (c.oldText || "(空)") + " → " + c.newText).join("、");
+      let s = "将更新 " + refChanges.length + " / " + (refPlan.total || 0) + " 处引用（" + pv + (refChanges.length > 3 ? " 等" : "") + "）";
+      parts.push(s);
+    } else if (!refOk) {
+      parts.push("引用无法扫描（" + ((refPlan && refPlan.message) || refErr || "不支持") + "）");
+    } else if (refPlan.total) {
+      parts.push("引用已是最新（" + refPlan.total + " 处）");
+    } else {
+      parts.push("还没有书签引用");
+    }
+    if (refUnresolved.length) parts.push(refUnresolved.length + " 处引用找不到名字（不改）");
+    let msg = parts.join("；");
+    msg += "。只改编号与书签引用文本，不动源码与其他正文。";
+    if (numAvail && !state.autoRefs) msg += "（自动更新引用已关闭：引用默认不勾选）";
     const box = $("renumConfirm"), txt = $("renumText");
-    const preview = plan.changes.slice(0, 3).map((c) => (c.oldText || "(空)") + " → " + c.newText).join("、");
-    let msg = "将更新 " + plan.changes.length + " / " + plan.total + " 处引用（" + preview + (plan.changes.length > 3 ? " 等" : "") + "）";
-    if (plan.unresolved && plan.unresolved.length) msg += "；" + plan.unresolved.length + " 处找不到名字（不改）";
-    msg += "。只改带 MathCraft 书签的引用文本，不动其他正文。";
     txt.textContent = msg;
     box.hidden = false;
   }
-  async function applyRefsPlan(planArg) {
-    const plan = planArg || pendingRefsPlan;
+  // 1.7.6：应用合并更新计划——勾选「编号」先改外置编号；勾选「引用」再改带书签引用（按新编号）；
+  // 只勾「引用」未更新编号时按文档当前编号重新计算引用，避免引用拿到未落地的新编号
+  async function applyUpdateAll() {
+    const plan = pendingUpdPlan;
+    if (!plan) { hideRenumConfirm(); return; }
+    const cn = $("chkUpdNum"), cr = $("chkUpdRef");
+    const wantNum = !!(plan.num && cn && !cn.disabled && cn.checked);
+    const wantRef = !!(plan.ref && cr && !cr.disabled && cr.checked);
+    if (!wantNum && !wantRef) {
+      toast("未勾选任何更新项：请勾选「编号」或「引用」后再点应用");
+      return;
+    }
     hideRenumConfirm();
-    if (!plan || !state.bridge || typeof state.bridge.applyReferences !== "function") return;
+    const bridge = state.bridge;
+    if (!bridge) return;
+    const warns = [];
     try {
-      const rn = await state.bridge.applyReferences(plan);
-      if (!rn || !rn.ok) {
-        showError("刷新引用失败：" + ((rn && rn.message) || "未知原因"), false);
-        return;
+      let numRes = null;
+      if (wantNum) {
+        if (typeof bridge.applyNumbering !== "function") {
+          showError("更新编号失败：当前模式不支持", false);
+          return;
+        }
+        numRes = await bridge.applyNumbering(plan.num);
+        if (!numRes || !numRes.ok) {
+          showError("更新编号失败：" + ((numRes && numRes.message) || "未知原因"), false);
+          return;
+        }
+        applyNumberCache(plan.num);
+        if (numRes.skipped > 0) {
+          warns.push("编号跳过 " + numRes.skipped + " 处：" + ((numRes.warnings || []).slice(0, 2).join("；") || "位置已变化"));
+        }
       }
-      if (rn.skipped > 0) {
-        showError("已刷新 " + (rn.applied || 0) + " 处引用，跳过 " + rn.skipped + " 处：" + ((rn.warnings || []).slice(0, 2).join("；") || "内容已变化"), false);
+      let refPlan = plan.ref;
+      let refNote = null;
+      if (wantRef) {
+        if (wantNum && numRes && numRes.skipped > 0) {
+          refNote = "因编号有跳过，本次未更新引用（修复后可再点「更新编号和引用」）";
+          refPlan = null;
+        } else if (!wantNum && plan.num) {
+          // 取消勾选编号：引用改按当前（未重排）编号重新扫描
+          try {
+            refPlan = await bridge.planReferences({ bracket: state.refBracket });
+            if (!refPlan || !refPlan.ok) {
+              refNote = "引用更新失败：" + ((refPlan && refPlan.message) || "扫描失败");
+              refPlan = null;
+            } else if (!refPlan.changes || !refPlan.changes.length) {
+              refNote = "按当前编号，引用已是最新（编号未更新）";
+              refPlan = null;
+            }
+          } catch (e) {
+            refPlan = null;
+            refNote = "引用更新失败：" + (e && e.message ? e.message : e);
+          }
+        }
+      }
+      let refRes = null;
+      if (wantRef && refPlan) {
+        if (typeof bridge.applyReferences !== "function") {
+          refNote = "引用更新失败：当前模式不支持";
+        } else {
+          try {
+            refRes = await bridge.applyReferences(refPlan);
+            if (!refRes || !refRes.ok) {
+              refNote = "引用更新失败：" + ((refRes && refRes.message) || "未知原因");
+              refRes = null;
+            } else if (refRes.skipped > 0) {
+              warns.push("引用跳过 " + refRes.skipped + " 处：" + ((refRes.warnings || []).slice(0, 2).join("；") || "内容已变化"));
+            }
+          } catch (e) {
+            refRes = null;
+            refNote = "引用更新失败：" + (e && e.message ? e.message : e);
+          }
+        }
+      }
+      const parts = [];
+      if (wantNum && numRes) parts.push("编号 " + (numRes.applied || 0) + " 个");
+      if (wantRef && refRes) parts.push("引用 " + (refRes.applied || 0) + " 处");
+      let leftNote = null;
+      if (wantNum && numRes && plan.ref && plan.ref.changes && plan.ref.changes.length > 0 && !wantRef) {
+        leftNote = (state.autoRefs ? "" : "自动更新引用已关闭，") + "引用未勾选（仍为旧编号）；可再点「更新编号和引用」刷新引用";
+      }
+      if (refNote) warns.push(refNote);
+      if (leftNote) warns.push(leftNote);
+      if (state.mock) renderMockDoc();
+      await refresh();
+      // 注意：refresh() 成功会清掉错误条，所以提示要在 refresh 之后再写，才能常驻
+      if (warns.length) {
+        showError("已更新" + (parts.length ? "：" + parts.join("、") : "完成") + "；" + warns.join("；"), !!leftNote && !refNote);
       } else {
         showError("", false);
       }
-      toast("已刷新引用：" + (rn.applied || 0) + " 处");
-      if (state.mock) renderMockDoc();
-      refresh();
+      toast("已更新" + (parts.length ? "：" + parts.join("、") : "完成") + (warns.length ? "（有跳过或未更新提示，见下方）" : ""));
     } catch (e) {
-      showError("刷新引用失败：" + (e && e.message ? e.message : e), false);
+      showError("更新失败：" + (e && e.message ? e.message : e), false);
     }
   }
   async function silentRefreshRefs() {
@@ -284,38 +369,6 @@
       const rr = await state.bridge.refreshReferences({ bracket: state.refBracket });
       return rr && rr.ok ? rr : null;
     } catch (e) { return null; }
-  }
-  async function applyRenumber() {
-    const plan = pendingRenumPlan;
-    hideRenumConfirm();
-    if (!plan || !state.bridge || typeof state.bridge.applyNumbering !== "function") return;
-    try {
-      const rn = await state.bridge.applyNumbering(plan);
-      if (!rn || !rn.ok) {
-        showError("重排编号失败：" + ((rn && rn.message) || "未知原因"), false);
-        return;
-      }
-      applyNumberCache(plan);
-      // 1.7.4：自动更新引用开启时，编号变了才自动刷新带书签引用；关闭后需手动「刷新引用」
-      const rr = state.autoRefs ? await silentRefreshRefs() : null;
-      const refApplied = rr ? (rr.applied || 0) : 0;
-      const warns = [];
-      if (rn.skipped) warns.push("编号跳过 " + rn.skipped + " 处：" + ((rn.warnings || []).slice(0, 2).join("；") || "位置已变化"));
-      if (rr && rr.skipped) warns.push("引用跳过 " + rr.skipped + " 处：" + ((rr.warnings || []).slice(0, 2).join("；") || "内容已变化"));
-      toast("已重排编号：更新 " + (rn.applied || 0) + " 个" + (refApplied ? "，刷新引用 " + refApplied + " 处" : "") + (!state.autoRefs && (rn.applied || 0) > 0 ? "（自动更新引用已关闭）" : ""));
-      if (state.mock) renderMockDoc();
-      await refresh();
-      // 注意：refresh() 成功会清掉错误条，所以提示要在 refresh 之后再写，才能常驻
-      if (warns.length) {
-        showError("已重排编号 " + (rn.applied || 0) + " 个" + (refApplied ? "、引用 " + refApplied + " 处" : "") + "；" + warns.join("；"), false);
-      } else if (!state.autoRefs && (rn.applied || 0) > 0) {
-        showError("已重排编号 " + (rn.applied || 0) + " 个；自动更新引用已关闭，引用未刷新，可点「刷新引用」", true);
-      } else {
-        showError("", false);
-      }
-    } catch (e) {
-      showError("重排编号失败：" + (e && e.message ? e.message : e), false);
-    }
   }
   // ---------- 格式设置（1.7.2 起）：编号括号、引用括号、引用类型（带括号/纯数字）在单独设置界面配置 ----------
   let draftFormat = { num: "en", ref: "en", refKind: "eq", autoNumber: true, autoRefs: true };
@@ -1088,8 +1141,11 @@
       nh.textContent = "编号 " + fmtNumber("1", state.numBracket) + " · 引用 " + fmtNumber("1", state.refBracket);
       nh.title = "当前格式：编号 " + fmtNumber("1", state.numBracket) + "，引用 " + fmtNumber("1", state.refBracket) + "（点「设置」修改）";
     }
-    const br = $("btnRenumber");
-    if (br) br.disabled = !(state.bridge && typeof state.bridge.planNumbering === "function");
+    const bu = $("btnUpdateAll");
+    if (bu) {
+      const b = state.bridge;
+      bu.disabled = !(b && (typeof b.planNumbering === "function" || typeof b.planReferences === "function"));
+    }
     updateRefButtons();
     const tex = getSource();
     const n = Array.from(tex).length;
@@ -1787,11 +1843,10 @@
     if (cbAutoRefs) cbAutoRefs.addEventListener("change", () => setDraftFormat("autoRefs", !!cbAutoRefs.checked));
     const smask = $("settingsMask");
     if (smask) smask.addEventListener("click", (ev) => { if (ev.target === smask) closeSettings(); });
-    bind("btnRenumber", () => startRenumber());
-    bind("btnRenumApply", () => { if (pendingRefsPlan) applyRefsPlan(); else applyRenumber(); });
+    bind("btnUpdateAll", () => startUpdateAll());
+    bind("btnRenumApply", () => applyUpdateAll());
     bind("btnRenumCancel", () => { hideRenumConfirm(); toast("已取消"); });
     bind("btnInsertRef", () => insertReference());
-    bind("btnRefreshRefs", () => startRefreshRefs());
     const selRef = $("selRefName");
     if (selRef) selRef.addEventListener("change", updateRefButtons);
     bind("btnNew", () => {

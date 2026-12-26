@@ -216,11 +216,12 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 .num-row .set-btn:hover { background: #f2f6fd; border-color: #9fbcf0; color: #1d55b3; }
 @media (max-width: 330px) { .num-row .num-hint { display: none; } }
 
-/* 重排编号确认条（1.7.0 起：先预览再应用，只改外置编号文本） */
+/* 更新编号和引用确认条（1.7.0 起：先预览再应用；1.7.6 起合并编号与引用，可分别勾选） */
 .renum-confirm {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   padding: 6px 8px;
   border-bottom: 1px solid #f0d7a8;
   background: #fff8eb;
@@ -228,8 +229,25 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
   color: #7a5312;
 }
 .renum-confirm[hidden] { display: none; }
-.renum-confirm .renum-text { flex: 1; line-height: 1.45; word-break: break-word; }
-.renum-confirm .renum-acts { display: inline-flex; gap: 4px; flex: none; }
+.renum-confirm .renum-text { flex: 1 1 180px; min-width: 0; line-height: 1.45; word-break: break-word; }
+.renum-confirm .renum-acts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: none; margin-left: auto; }
+.renum-confirm .renum-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid #e3c98e;
+  border-radius: 6px;
+  background: #fff;
+  color: #7a5312;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.renum-confirm .renum-chk input { margin: 0; width: 12px; height: 12px; accent-color: #d98a1f; cursor: pointer; }
+.renum-confirm .renum-chk.off { opacity: 0.45; cursor: default; }
+.renum-confirm .renum-chk.off input { cursor: default; }
 .renum-confirm button {
   height: 22px;
   padding: 0 8px;

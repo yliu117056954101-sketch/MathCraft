@@ -290,7 +290,7 @@ console.log('10b) 命名按顺序 (1)(2)、纯数字 (8) 固定但占位、第 4
 
 // 重排按钮：把第一个编号改坏 → 点「重排编号」出现确认 → 应用后恢复 (1)
 await page.evaluate(() => { window.__formulaEditor.mock.items[0].numberText = '(9)'; });
-await page.click('#btnRenumber');
+await page.click('#btnUpdateAll');
 await page.waitForTimeout(300);
 const cf10 = await page.evaluate(() => ({ hidden: document.getElementById('renumConfirm').hidden, text: document.getElementById('renumText').textContent }));
 if (cf10.hidden || !cf10.text.includes('(9)') || !cf10.text.includes('(1)') || !cf10.text.includes('将更新 1')) fail('重排确认条不对: ' + JSON.stringify(cf10));
@@ -355,7 +355,7 @@ console.log('11a) 选名字点「插入」：energy→(1) 两次；设置改纯�
 
 // 弄脏一处引用 → 刷新引用先出确认条 → 应用恢复
 await page.evaluate(() => { window.__formulaEditor.mock.refs[0].text = '(9)'; });
-await page.click('#btnRefreshRefs');
+await page.click('#btnUpdateAll');
 await page.waitForTimeout(350);
 const cf11 = await page.evaluate(() => ({ hidden: document.getElementById('renumConfirm').hidden, text: document.getElementById('renumText').textContent, err: document.getElementById('editorError').textContent }));
 if (cf11.hidden || !cf11.text.includes('(9) → (1)') || !cf11.text.includes('将更新 1 / 3 处引用')) fail('刷新引用确认条不对: ' + JSON.stringify(cf11));
@@ -377,7 +377,7 @@ console.log('11c) 编号英文/引用中文：插入引用显示（1），书签
 
 // 引用目标不存在（公式改名/删除）：刷新给出未解析提示，不改引用文本
 await page.evaluate(() => { window.__formulaEditor.mock.items[0].latex = 'E=mc^2 \\tag{other}'; });
-await page.click('#btnRefreshRefs');
+await page.click('#btnUpdateAll');
 await page.waitForTimeout(350);
 const un11 = await page.evaluate(() => ({ hidden: document.getElementById('renumConfirm').hidden, err: document.getElementById('editorError').textContent, toast: document.getElementById('toast').textContent }));
 if (!un11.hidden || !un11.err.includes('找不到对应公式名字') || !un11.err.includes('energy')) fail('未解析引用提示不对: ' + JSON.stringify(un11));
@@ -408,18 +408,19 @@ let st12 = await page.evaluate(() => ({
   autoNum: document.getElementById('setAutoNumber').checked,
   autoRefsOn: document.getElementById('setAutoRefs').checked,
   numLabel: document.querySelector('#numRow .num-lbl').textContent,
-  renumInNumRow: document.getElementById('numRow').contains(document.getElementById('btnRenumber')),
-  refreshInNumRow: document.getElementById('numRow').contains(document.getElementById('btnRefreshRefs')),
-  refreshInRefRow: document.getElementById('refRow').contains(document.getElementById('btnRefreshRefs')),
-  renumText: document.getElementById('btnRenumber').textContent,
-  refreshText: document.getElementById('btnRefreshRefs').textContent,
+  updateInNumRow: document.getElementById('numRow').contains(document.getElementById('btnUpdateAll')),
+  updateText: document.getElementById('btnUpdateAll').textContent,
+  oldBtnsGone: !document.getElementById('btnRenumber') && !document.getElementById('btnRefreshRefs'),
+  hasChkNum: !!document.getElementById('chkUpdNum'),
+  hasChkRef: !!document.getElementById('chkUpdRef'),
+  confirmHidden: document.getElementById('renumConfirm').hidden,
   refLabel: document.querySelector('#refRow .num-lbl').textContent,
 }));
 if (st12.hidden || !st12.numEn || st12.numZh || !st12.refEn || st12.refZh || !st12.kindEq || st12.kindNum || st12.hasOldBtn || !st12.hasInsert || st12.pvNum !== '(1)' || st12.pvRef !== '(1)' || !st12.settingsInTopbar || st12.settingsInNumRow || !st12.autoNum || !st12.autoRefsOn) {
   fail('设置界面初始状态不对: ' + JSON.stringify(st12));
 }
-if (st12.numLabel !== '更新' || !st12.renumInNumRow || !st12.refreshInNumRow || st12.refreshInRefRow || st12.renumText !== '重排编号' || st12.refreshText !== '刷新引用' || st12.refLabel !== '引用') {
-  fail('更新行/引用行布局不对（应为「更新 [重排编号] [刷新引用]」+「引用 [下拉] [插入]」）: ' + JSON.stringify(st12));
+if (st12.numLabel !== '更新' || !st12.updateInNumRow || st12.updateText !== '更新编号和引用' || !st12.oldBtnsGone || !st12.hasChkNum || !st12.hasChkRef || !st12.confirmHidden || st12.refLabel !== '引用') {
+  fail('更新行/引用行布局不对（应为「更新 [更新编号和引用]」+「引用 [下拉] [插入]」，确认条带编号/引用勾选）: ' + JSON.stringify(st12));
 }
 await page.click('#setNumZh');
 await page.click('#setRefEn');
@@ -577,11 +578,15 @@ await page.evaluate(() => {
   const a = window.__formulaEditor.mock.items;
   const t = a[0]; a[0] = a[1]; a[1] = t;
 });
-await page.click('#btnRenumber');
+await page.click('#btnUpdateAll');
 await page.waitForTimeout(350);
-const cf13 = await page.evaluate(() => ({ hidden: document.getElementById('renumConfirm').hidden, text: document.getElementById('renumText').textContent }));
-if (cf13.hidden || !cf13.text.includes('将更新 2 / 3 个编号') || !cf13.text.includes('(99) → (1)') || !cf13.text.includes('(1) → (2)')) {
-  fail('13b 重排确认条不对: ' + JSON.stringify(cf13));
+const cf13 = await page.evaluate(() => ({
+  hidden: document.getElementById('renumConfirm').hidden, text: document.getElementById('renumText').textContent,
+  num: document.getElementById('chkUpdNum').checked, ref: document.getElementById('chkUpdRef').checked,
+  numDis: document.getElementById('chkUpdNum').disabled, refDis: document.getElementById('chkUpdRef').disabled,
+}));
+if (cf13.hidden || !cf13.text.includes('将更新 2 / 3 个编号') || !cf13.text.includes('(99) → (1)') || !cf13.text.includes('(1) → (2)') || !cf13.text.includes('将更新 1 / 1 处引用') || !cf13.num || cf13.ref || cf13.numDis || cf13.refDis) {
+  fail('13b 合并确认条不对（自动引用关闭时引用默认不勾）: ' + JSON.stringify(cf13));
 }
 await page.click('#btnRenumApply');
 await page.waitForTimeout(550);
@@ -592,7 +597,7 @@ if (JSON.stringify(items13.map((x) => x.numberText)) !== JSON.stringify(['(1)', 
 if (refs13[0].text !== '(1)') fail('自动更新引用关闭时不应自动刷新引用（应保持旧的 (1)）: ' + JSON.stringify(refs13));
 if (!err13b.includes('自动更新引用已关闭')) fail('13b 关闭自动引用提示不对: ' + JSON.stringify(err13b));
 // 手动刷新引用仍可用：先预览 (1) → (2)，应用后更新
-await page.click('#btnRefreshRefs');
+await page.click('#btnUpdateAll');
 await page.waitForTimeout(350);
 const cf13b = await page.evaluate(() => ({ hidden: document.getElementById('renumConfirm').hidden, text: document.getElementById('renumText').textContent }));
 if (cf13b.hidden || !cf13b.text.includes('(1) → (2)') || !cf13b.text.includes('将更新 1 / 1 处引用')) fail('13b 手动刷新引用确认条不对: ' + JSON.stringify(cf13b));
@@ -614,6 +619,136 @@ const st13 = await page.evaluate(() => ({
 }));
 if (!st13.an || !st13.ar || st13.ns !== '1' || st13.rs !== '1') fail('13c 恢复默认自动开关不对: ' + JSON.stringify(st13));
 console.log('13c) 恢复默认：自动更新编号/引用回开并写入 mathcraft.autoNumber/autoRefs=1');
+
+// 14) 合并更新入口（1.7.6）：一个「更新编号和引用」按钮；确认条可分别勾选编号/引用
+const getUpdConfirm = () => page.evaluate(() => ({
+  hidden: document.getElementById('renumConfirm').hidden,
+  text: document.getElementById('renumText').textContent,
+  num: document.getElementById('chkUpdNum').checked, ref: document.getElementById('chkUpdRef').checked,
+  numDis: document.getElementById('chkUpdNum').disabled, refDis: document.getElementById('chkUpdRef').disabled,
+  toast: document.getElementById('toast').textContent,
+}));
+await resetMock();
+await page.evaluate(() => { window.__formulaEditor.mock.items.length = 0; window.__formulaEditor.mock.refs.length = 0; });
+await setAuto(true, true);
+await newFormula('E=mc^2 \\tag{energy}');
+await page.click('#btnOk');
+await page.waitForTimeout(650);
+await newFormula('F=ma \\tag{force}');
+await page.click('#btnOk');
+await page.waitForTimeout(650);
+await pickRefName('energy');
+await page.click('#btnInsertRef');
+await page.waitForTimeout(350);
+// 弄脏编号与引用
+await page.evaluate(() => {
+  window.__formulaEditor.mock.items[0].numberText = '(9)';
+  window.__formulaEditor.mock.refs[0].text = '(9)';
+});
+// 14a 默认都勾：编号 + 引用一起更新
+await page.click('#btnUpdateAll');
+await page.waitForTimeout(350);
+let u14 = await getUpdConfirm();
+if (u14.hidden || !u14.num || !u14.ref || u14.numDis || u14.refDis || !u14.text.includes('将更新 1 / 2 个编号') || !u14.text.includes('将更新 1 / 1 处引用') || !u14.text.includes('(9) → (1)')) {
+  fail('14a 合并确认条不对（默认编号+引用都勾）: ' + JSON.stringify(u14));
+}
+await page.setViewportSize({ width: 330, height: 760 });
+await page.waitForTimeout(150);
+const ov14 = await page.evaluate(() => {
+  const el = document.getElementById('renumConfirm');
+  return { sw: el.scrollWidth, cw: el.clientWidth, dw: document.documentElement.scrollWidth, ww: window.innerWidth };
+});
+if (ov14.sw > ov14.cw + 1 || ov14.dw > ov14.ww + 1) fail('14a 窄屏确认条横向溢出: ' + JSON.stringify(ov14));
+await page.setViewportSize({ width: 400, height: 760 });
+await page.waitForTimeout(150);
+await page.screenshot({ path: `${OUT}/ed_update_all.png` });
+await page.click('#btnRenumApply');
+await page.waitForTimeout(500);
+let it14 = await getMockItems();
+let rf14 = await getMockRefs();
+if (JSON.stringify(it14.map((x) => x.numberText)) !== JSON.stringify(['(1)', '(2)']) || rf14[0].text !== '(1)') {
+  fail('14a 一键更新后编号与引用应都正确: ' + JSON.stringify(it14.map((x) => x.numberText)) + ' ' + JSON.stringify(rf14));
+}
+console.log('14a) 一键「更新编号和引用」：确认条默认编号+引用都勾，应用后 (9) 编号与引用都恢复 (1)');
+
+// 14b 只勾编号：引用保持旧值并提示可再点更新
+await page.evaluate(() => {
+  window.__formulaEditor.mock.items[1].numberText = '(8)';
+  window.__formulaEditor.mock.refs[0].text = '(9)';
+});
+await page.click('#btnUpdateAll');
+await page.waitForTimeout(350);
+await page.uncheck('#chkUpdRef');
+await page.click('#btnRenumApply');
+await page.waitForTimeout(500);
+it14 = await getMockItems();
+rf14 = await getMockRefs();
+const err14b = await page.evaluate(() => document.getElementById('editorError').textContent);
+if (JSON.stringify(it14.map((x) => x.numberText)) !== JSON.stringify(['(1)', '(2)']) || rf14[0].text !== '(9)' || !err14b.includes('引用未勾选')) {
+  fail('14b 只勾编号时应只改编号、引用保持并提示: ' + JSON.stringify(it14.map((x) => x.numberText)) + ' ' + JSON.stringify(rf14[0].text) + ' ' + JSON.stringify(err14b));
+}
+console.log('14b) 只勾编号：编号 (8)→(2) 更新，引用保持 (9) 并提示「引用未勾选…可再点更新」');
+
+// 14c 只勾引用（编号已最新，编号勾选自动禁用、引用默认勾）：按新编号刷新引用
+await page.click('#btnUpdateAll');
+await page.waitForTimeout(350);
+u14 = await getUpdConfirm();
+if (u14.hidden || !u14.numDis || u14.num || u14.refDis || !u14.ref || !u14.text.includes('编号已是最新（2 个）') || !u14.text.includes('将更新 1 / 1 处引用')) {
+  fail('14c 只差引用时确认条不对: ' + JSON.stringify(u14));
+}
+await page.click('#btnRenumApply');
+await page.waitForTimeout(500);
+rf14 = await getMockRefs();
+if (rf14[0].text !== '(1)') fail('14c 引用应更新为 (1): ' + JSON.stringify(rf14));
+console.log('14c) 编号已最新：确认条只剩引用可勾（编号禁用），应用后引用 (9)→(1)');
+
+// 14d 未勾选任何项：不写入、确认条保留、提示勾选
+await page.evaluate(() => { window.__formulaEditor.mock.refs[0].text = '(9)'; });
+await page.click('#btnUpdateAll');
+await page.waitForTimeout(350);
+await page.uncheck('#chkUpdRef');
+await page.click('#btnRenumApply');
+await page.waitForTimeout(300);
+u14 = await getUpdConfirm();
+rf14 = await getMockRefs();
+if (u14.hidden || !u14.toast.includes('未勾选任何更新项') || rf14[0].text !== '(9)') {
+  fail('14d 未勾选任何更新项时应不写入并提示: ' + JSON.stringify(u14) + ' ' + JSON.stringify(rf14));
+}
+await page.click('#btnRenumCancel');
+await page.waitForTimeout(200);
+const hid14d = await page.evaluate(() => document.getElementById('renumConfirm').hidden);
+if (!hid14d) fail('14d 取消后确认条应隐藏');
+console.log('14d) 未勾选任何项：提示后确认条保留不改动；点取消隐藏');
+
+// 14e 取消勾选编号、只勾引用（编号有变化也不改编号）
+await page.evaluate(() => {
+  window.__formulaEditor.mock.items[0].numberText = '(7)';
+  window.__formulaEditor.mock.refs[0].text = '(9)';
+});
+await page.click('#btnUpdateAll');
+await page.waitForTimeout(350);
+u14 = await getUpdConfirm();
+if (u14.hidden || !u14.num || !u14.ref) fail('14e 默认应编号+引用都勾: ' + JSON.stringify(u14));
+await page.uncheck('#chkUpdNum');
+await page.click('#btnRenumApply');
+await page.waitForTimeout(500);
+it14 = await getMockItems();
+rf14 = await getMockRefs();
+if (JSON.stringify(it14.map((x) => x.numberText)) !== JSON.stringify(['(7)', '(2)']) || rf14[0].text !== '(1)') {
+  fail('14e 取消勾选编号时应只更新引用、编号保持 (7): ' + JSON.stringify(it14.map((x) => x.numberText)) + ' ' + JSON.stringify(rf14));
+}
+console.log('14e) 取消勾选编号只勾引用：引用刷新为 (1)，编号保持未改 (7)');
+
+// 14f 全部最新：不显示确认条，toast 提示已是最新
+await page.click('#btnUpdateAll');
+await page.waitForTimeout(350);
+await page.click('#btnRenumApply');
+await page.waitForTimeout(450);
+await page.click('#btnUpdateAll');
+await page.waitForTimeout(350);
+u14 = await getUpdConfirm();
+if (!u14.hidden || !u14.toast.includes('已是最新')) fail('14f 无变化应提示已是最新且不出确认条: ' + JSON.stringify(u14));
+console.log('14f) 编号与引用都已最新：不弹确认条，toast 提示「编号与引用都已是最新」');
 
 console.log('pageerrors:', JSON.stringify(errors));
 if (errors.length) fail('页面报错: ' + errors.join('; '));
