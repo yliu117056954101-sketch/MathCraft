@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>公式编辑器 · MathCraft 1.7.1（WPS 加载项）</title>
+  <title>公式编辑器 · MathCraft 1.7.2（WPS 加载项）</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="editor/editor.css" />
 </head>
@@ -11,7 +11,7 @@
   <div id="app">
     <div class="topbar">
       <span class="brand" aria-hidden="true">ƒx</span>
-      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.7.1（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.7.1</span></span>
+      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.7.2（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.7.2</span></span>
       <span class="subtitle" id="subtitle">初始化中…</span>
       <button id="btnUpdate" class="up-btn" type="button" title="检查更新与自动更新设置">更新<span id="upDot" class="up-dot" hidden></span></button>
     </div>
@@ -41,14 +41,11 @@
       </span>
     </div>
 
-    <div class="num-row" id="numRow" title="行间公式 + \tag{编号} 时，文档里编号的括号样式（编号作为真实文本写入）">
-      <span class="num-lbl">编号括号</span>
-      <span class="seg" role="group" aria-label="编号括号样式">
-        <button id="btnBrEn" class="active" type="button" title="英文圆括号：(1)">( )</button>
-        <button id="btnBrZh" type="button" title="中文全角括号：（1）">（ ）</button>
-      </span>
+    <div class="num-row" id="numRow" title="行间公式 + \tag{编号/名字} 的编号与引用括号在「设置」里分别配置">
+      <span class="num-lbl">编号</span>
+      <button id="btnSettings" class="set-btn" type="button" title="打开设置：分别设置编号格式（括号）与引用格式（括号）">⚙ 设置</button>
       <button id="btnRenumber" class="renum-btn" type="button" title="按文档顺序重排编号：\tag{名字} 自动取顺序号，\tag{数字} 保持固定；先预览再应用">重排编号</button>
-      <span class="num-hint" id="numHint">\tag{名字} 自动编号</span>
+      <span class="num-hint" id="numHint">编号 (1) · 引用 (1)</span>
     </div>
     <div class="renum-confirm" id="renumConfirm" hidden>
       <span class="renum-text" id="renumText"></span>
@@ -63,6 +60,41 @@
       <button id="btnInsertRefEq" type="button" title="在正文光标处插入形如 (1) 的引用（随编号自动更新）">(1)</button>
       <button id="btnInsertRefNum" type="button" title="在正文光标处插入纯数字引用，如 1（随编号自动更新）">1</button>
       <button id="btnRefreshRefs" type="button" title="按当前编号刷新正文里的引用：先扫描预览，确认后应用">刷新引用</button>
+    </div>
+
+    <div class="modal-mask" id="settingsMask" hidden>
+      <div class="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="setTitle">
+        <div class="settings-head">
+          <span id="setTitle">格式设置</span>
+          <button id="btnSettingsClose" class="set-x" type="button" title="关闭" aria-label="关闭">×</button>
+        </div>
+        <div class="settings-body">
+          <div class="set-group">
+            <div class="set-name">编号格式</div>
+            <div class="set-desc">行间公式右侧外置编号的括号样式</div>
+            <div class="seg" role="group" aria-label="编号括号格式">
+              <button id="setNumEn" type="button" title="编号显示为 (1)">英文 (1)</button>
+              <button id="setNumZh" type="button" title="编号显示为 （1）">中文 （1）</button>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-name">引用格式</div>
+            <div class="set-desc">正文里引用公式编号时的括号样式（纯数字引用不受影响）</div>
+            <div class="seg" role="group" aria-label="引用括号格式">
+              <button id="setRefEn" type="button" title="引用显示为 (1)">英文 (1)</button>
+              <button id="setRefZh" type="button" title="引用显示为 （1）">中文 （1）</button>
+            </div>
+          </div>
+          <div class="set-preview">预览：编号 <b id="setPvNum">(1)</b> · 正文引用 见式 <b id="setPvRef">(1)</b> · 纯数字 <b id="setPvRefNum">1</b></div>
+          <div class="set-note">保存后对新插入的编号/引用立即生效；文档里已有的编号与引用在点「重排编号」/「刷新引用」时按新格式更新。</div>
+        </div>
+        <div class="settings-foot">
+          <button id="btnSettingsReset" type="button" title="恢复英文括号默认">恢复默认</button>
+          <span class="spacer"></span>
+          <button id="btnSettingsCancel" type="button">取消</button>
+          <button id="btnSettingsSave" class="primary" type="button">保存</button>
+        </div>
+      </div>
     </div>
 
     <div class="source-card">

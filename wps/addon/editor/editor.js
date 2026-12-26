@@ -47,9 +47,18 @@
     toast._t = setTimeout(() => el.classList.remove("show"), 2200);
   }
 
-  /** 编号括号样式：en=英文圆括号 ( ) / zh=中文全角括号（ ）（localStorage 持久化） */
-  function loadBracket() {
-    try { return localStorage.getItem("mathcraft.numberBracket") === "zh" ? "zh" : "en"; } catch (e) { return "en"; }
+  /** 括号样式：en=英文圆括号 ( ) / zh=中文全角括号（ ）。
+   *  1.7.2 起编号与引用分开配置（localStorage: mathcraft.numberBracket / mathcraft.refBracket）；
+   *  旧版只有 numberBracket：迁移时引用默认跟随旧值。 */
+  function loadBrackets() {
+    let num = "en", ref = "en";
+    try {
+      const old = localStorage.getItem("mathcraft.numberBracket");
+      num = old === "zh" ? "zh" : "en";
+      const rv = localStorage.getItem("mathcraft.refBracket");
+      ref = rv === "zh" ? "zh" : rv === "en" ? "en" : num;
+    } catch (e) {}
+    return { num: num, ref: ref };
   }
   function fmtNumber(tag, style) {
     return style === "zh" ? "（" + tag + "）" : "(" + tag + ")";
@@ -67,8 +76,8 @@
   }
   function previewNumberFor(tt) {
     if (tt.star) return tt.tag;
-    if (MathCraftNumber.isNamedTag(tt.tag, tt.star)) return fmtNumber(numOfName(tt.tag), state.bracket);
-    return fmtNumber(tt.tag, state.bracket);
+    if (MathCraftNumber.isNamedTag(tt.tag, tt.star)) return fmtNumber(numOfName(tt.tag), state.numBracket);
+    return fmtNumber(tt.tag, state.numBracket);
   }
   function applyNumberCache(src) {
     const names = (src && src.names) || (src && src.plan && src.plan.names) || {};
@@ -126,14 +135,14 @@
     }
     // 用当前文档编号（必要时重新扫描一次，避免缓存过期）
     let plan = null;
-    try { plan = await state.bridge.planNumbering({ bracket: state.bracket }); } catch (e) { plan = null; }
+    try { plan = await state.bridge.planNumbering({ bracket: state.numBracket }); } catch (e) { plan = null; }
     if (plan && plan.ok) applyNumberCache(plan);
     const num = state.numberCache.names[name];
     if (num == null) {
       showError("找不到名字「" + name + "」对应的编号公式（确认公式已插入，且带 \\tag{" + name + "} 或 \\label{" + name + "}）", false);
       return;
     }
-    const text = MathCraftNumber.refText(type, num, state.bracket);
+    const text = MathCraftNumber.refText(type, num, state.refBracket);
     let res = null;
     try { res = await state.bridge.insertReference({ type: type, name: name, text: text }); }
     catch (e) { res = { ok: false, message: e && e.message ? e.message : e }; }
@@ -149,7 +158,7 @@
   async function scanNumberCache() {
     if (!state.bridge || typeof state.bridge.planNumbering !== "function") return null;
     try {
-      const plan = await state.bridge.planNumbering({ bracket: state.bracket });
+      const plan = await state.bridge.planNumbering({ bracket: state.numBracket });
       if (plan && plan.ok) applyNumberCache(plan);
       return plan;
     } catch (e) { return null; }
@@ -169,7 +178,7 @@
     }
     let plan = null;
     try {
-      plan = await state.bridge.planNumbering({ bracket: state.bracket });
+      plan = await state.bridge.planNumbering({ bracket: state.numBracket });
     } catch (e) {
       showError("扫描编号失败：" + (e && e.message ? e.message : e), false);
       return;
@@ -206,7 +215,7 @@
       return;
     }
     let plan = null;
-    try { plan = await state.bridge.planReferences({ bracket: state.bracket }); }
+    try { plan = await state.bridge.planReferences({ bracket: state.refBracket }); }
     catch (e) { showError("扫描引用失败：" + (e && e.message ? e.message : e), false); return; }
     if (!plan || !plan.ok) {
       showError((plan && plan.message) || "扫描引用失败", false);
@@ -262,7 +271,7 @@
   async function silentRefreshRefs() {
     if (!state.bridge || typeof state.bridge.refreshReferences !== "function") return null;
     try {
-      const rr = await state.bridge.refreshReferences({ bracket: state.bracket });
+      const rr = await state.bridge.refreshReferences({ bracket: state.refBracket });
       return rr && rr.ok ? rr : null;
     } catch (e) { return null; }
   }
@@ -295,12 +304,48 @@
       showError("重排编号失败：" + (e && e.message ? e.message : e), false);
     }
   }
-  function setBracket(style) {
-    state.bracket = style === "zh" ? "zh" : "en";
-    try { localStorage.setItem("mathcraft.numberBracket", state.bracket); } catch (e) {}
+  // ---------- 格式设置（1.7.2）：编号括号与引用括号分开配置，单独设置界面 ----------
+  let draftBracket = { num: "en", ref: "en" };
+  function renderSettings() {
+    const n = draftBracket.num === "zh" ? "zh" : "en";
+    const r = draftBracket.ref === "zh" ? "zh" : "en";
+    const ne = $("setNumEn"), nz = $("setNumZh"), re = $("setRefEn"), rz = $("setRefZh");
+    if (ne) ne.classList.toggle("active", n !== "zh");
+    if (nz) nz.classList.toggle("active", n === "zh");
+    if (re) re.classList.toggle("active", r !== "zh");
+    if (rz) rz.classList.toggle("active", r === "zh");
+    const pn = $("setPvNum"), pr = $("setPvRef"), pv = $("setPvRefNum");
+    if (pn) pn.textContent = fmtNumber("1", n);
+    if (pr) pr.textContent = fmtNumber("1", r);
+    if (pv) pv.textContent = "1";
+  }
+  function openSettings() {
+    draftBracket = { num: state.numBracket, ref: state.refBracket };
+    renderSettings();
+    const mask = $("settingsMask");
+    if (mask) mask.hidden = false;
+  }
+  function closeSettings() {
+    const mask = $("settingsMask");
+    if (mask) mask.hidden = true;
+  }
+  function saveSettings() {
+    const n = draftBracket.num === "zh" ? "zh" : "en";
+    const r = draftBracket.ref === "zh" ? "zh" : "en";
+    state.numBracket = n;
+    state.refBracket = r;
+    try {
+      localStorage.setItem("mathcraft.numberBracket", n);
+      localStorage.setItem("mathcraft.refBracket", r);
+    } catch (e) {}
+    closeSettings();
     updateChrome();
     refresh();
-    toast(state.bracket === "zh" ? "编号括号已切为中文：（1）" : "编号括号已切为英文：(1)");
+    toast("已保存：编号 " + fmtNumber("1", n) + " · 引用 " + fmtNumber("1", r));
+  }
+  function setDraftBracket(which, style) {
+    draftBracket[which] = style === "zh" ? "zh" : "en";
+    renderSettings();
   }
 
   // ---------- 源码读写 / 规范化 ----------
@@ -1000,9 +1045,11 @@
     $("btnInline").classList.toggle("active", !state.display);
     $("btnDisplay").classList.toggle("active", state.display);
     $("lblMode").textContent = state.display ? "行间" : "行内";
-    const be = $("btnBrEn"), bz = $("btnBrZh");
-    if (be) be.classList.toggle("active", state.bracket !== "zh");
-    if (bz) bz.classList.toggle("active", state.bracket === "zh");
+    const nh = $("numHint");
+    if (nh) {
+      nh.textContent = "编号 " + fmtNumber("1", state.numBracket) + " · 引用 " + fmtNumber("1", state.refBracket);
+      nh.title = "当前格式：编号 " + fmtNumber("1", state.numBracket) + "，引用 " + fmtNumber("1", state.refBracket) + "（点「设置」修改）";
+    }
     const br = $("btnRenumber");
     if (br) br.disabled = !(state.bridge && typeof state.bridge.planNumbering === "function");
     updateRefButtons();
@@ -1223,7 +1270,7 @@
         renderSrc = tt.base;
         const named = MathCraftNumber.isNamedTag(tt.tag, tt.star);
         numberTag = {
-          text: tt.star ? tt.tag : fmtNumber(named ? numOfName(tt.tag) : tt.tag, state.bracket),
+          text: tt.star ? tt.tag : fmtNumber(named ? numOfName(tt.tag) : tt.tag, state.numBracket),
           raw: tt.tag, star: tt.star, named: named, name: named ? tt.tag : "",
         };
       }
@@ -1351,7 +1398,7 @@
       // 外置编号不可用（段落非空 / 旧式公式 / 宿主不支持制表位）：退回图内编号重试一次
       // 括号样式只作用于外置编号文本；退回图内编号时数学字体没有全角括号，只能英文括号，必须明确提示
       if (res && !res.ok && res.fallbackInline && f.numberTag) {
-        const zhFallback = state.bracket === "zh" && !f.numberTag.star;
+        const zhFallback = state.numBracket === "zh" && !f.numberTag.star;
         try {
           f = await exportFormula(v.norm, true);
           if (state.bridge.prepareFormula) { try { await state.bridge.prepareFormula(f); } catch (e) {} }
@@ -1384,7 +1431,7 @@
         let rn = null;
         try {
           if (state.bridge && typeof state.bridge.renumberAll === "function") {
-            rn = await state.bridge.renumberAll({ bracket: state.bracket });
+            rn = await state.bridge.renumberAll({ bracket: state.numBracket });
           }
         } catch (e) { rn = null; }
         if (rn && rn.ok) applyNumberCache(rn);
@@ -1677,8 +1724,17 @@
       state.zoom = Math.min(3.0, state.zoom * 1.2);
       refresh();
     });
-    bind("btnBrEn", () => setBracket("en"));
-    bind("btnBrZh", () => setBracket("zh"));
+    bind("btnSettings", () => openSettings());
+    bind("btnSettingsClose", () => closeSettings());
+    bind("btnSettingsCancel", () => closeSettings());
+    bind("btnSettingsSave", () => saveSettings());
+    bind("btnSettingsReset", () => { draftBracket = { num: "en", ref: "en" }; renderSettings(); });
+    bind("setNumEn", () => setDraftBracket("num", "en"));
+    bind("setNumZh", () => setDraftBracket("num", "zh"));
+    bind("setRefEn", () => setDraftBracket("ref", "en"));
+    bind("setRefZh", () => setDraftBracket("ref", "zh"));
+    const smask = $("settingsMask");
+    if (smask) smask.addEventListener("click", (ev) => { if (ev.target === smask) closeSettings(); });
     bind("btnRenumber", () => startRenumber());
     bind("btnRenumApply", () => { if (pendingRefsPlan) applyRefsPlan(); else applyRenumber(); });
     bind("btnRenumCancel", () => { hideRenumConfirm(); toast("已取消"); });
@@ -2126,7 +2182,9 @@
 
   async function init() {
     try {
-      state.bracket = loadBracket();
+      const br0 = loadBrackets();
+      state.numBracket = br0.num;
+      state.refBracket = br0.ref;
       const eqx = await window.Eqx.load("wasm/eqx_wasm.wasm");
       state.eqx = eqx;
       state.meta = eqx.meta();

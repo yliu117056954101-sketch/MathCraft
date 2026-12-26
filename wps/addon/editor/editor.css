@@ -202,6 +202,18 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 }
 .num-row .renum-btn:hover { background: #eef4ff; border-color: #9fbcf0; }
 .num-row .renum-btn:disabled { opacity: 0.45; cursor: default; }
+.num-row .set-btn {
+  height: 21px;
+  padding: 0 7px;
+  border: 1px solid #cfd8e6;
+  border-radius: 6px;
+  background: #fff;
+  color: #3b4a63;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.num-row .set-btn:hover { background: #f2f6fd; border-color: #9fbcf0; color: #1d55b3; }
 @media (max-width: 330px) { .num-row .num-hint { display: none; } }
 
 /* 重排编号确认条（1.7.0 起：先预览再应用，只改外置编号文本） */
@@ -231,6 +243,79 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 .renum-confirm button.primary { background: #d98a1f; border-color: #d98a1f; color: #fff; }
 
 /* 正文引用（1.7.1 起：选公式名字 → 在正文光标处插入带书签的编号引用；可刷新） */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(18, 28, 45, 0.38);
+}
+.modal-mask[hidden] { display: none; }
+.settings-dialog {
+  width: min(320px, 100%);
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  background: #fff;
+  border: 1px solid var(--line-strong, #d7deea);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 30, 55, 0.28);
+  font-size: 12px;
+  color: #223047;
+}
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-bottom: 1px solid #eef1f6;
+  font-weight: 650;
+  font-size: 12.5px;
+}
+.settings-head .set-x {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #6a768c;
+  font-size: 15px;
+  line-height: 20px;
+  cursor: pointer;
+}
+.settings-head .set-x:hover { background: #f1f4f9; color: #223047; }
+.settings-body { padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+.set-group { display: flex; flex-direction: column; gap: 4px; }
+.set-name { font-weight: 650; font-size: 12px; color: #2b3a52; }
+.set-desc { font-size: 11px; color: #748096; }
+.set-group .seg { align-self: flex-start; }
+.set-group .seg button { height: 24px; padding: 0 9px; font-size: 11px; }
+.set-preview {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #f4f8ff;
+  color: #46557a;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.set-preview b { color: #1b4f9c; font-weight: 650; }
+.set-note { font-size: 10.5px; color: #8792a6; line-height: 1.5; }
+.settings-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid #eef1f6;
+  background: #fbfcfe;
+  border-radius: 0 0 10px 10px;
+}
+.settings-foot .spacer { flex: 1; }
+.settings-foot button { height: 24px; padding: 0 10px; font-size: 11px; border-radius: 7px; }
+.settings-foot button.primary { background: #1d6ff2; border-color: #1d6ff2; color: #fff; }
+
 .ref-row {
   display: flex;
   flex-wrap: wrap;
