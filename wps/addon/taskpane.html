@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>公式编辑器 · MathCraft 1.6.8（WPS 加载项）</title>
+  <title>公式编辑器 · MathCraft 1.6.9（WPS 加载项）</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="editor/editor.css" />
 </head>
@@ -11,7 +11,7 @@
   <div id="app">
     <div class="topbar">
       <span class="brand" aria-hidden="true">ƒx</span>
-      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.6.8（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.6.8</span></span>
+      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.6.9（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.6.9</span></span>
       <span class="subtitle" id="subtitle">初始化中…</span>
       <button id="btnUpdate" class="up-btn" type="button" title="检查更新与自动更新设置">更新<span id="upDot" class="up-dot" hidden></span></button>
     </div>
@@ -39,6 +39,15 @@
         <span class="val" id="lblZoom">100%</span>
         <button id="btnZoomUp" title="放大预览">+</button>
       </span>
+    </div>
+
+    <div class="num-row" id="numRow" title="行间公式 + \tag{编号} 时，文档里编号的括号样式（编号作为真实文本写入）">
+      <span class="num-lbl">编号括号</span>
+      <span class="seg" role="group" aria-label="编号括号样式">
+        <button id="btnBrEn" class="active" type="button" title="英文圆括号：(1)">( )</button>
+        <button id="btnBrZh" type="button" title="中文全角括号：（1）">（ ）</button>
+      </span>
+      <span class="num-hint">行间 + \tag 生效 · 仅外置编号</span>
     </div>
 
     <div class="source-card">
@@ -74,6 +83,7 @@
       </div>
       <div class="preview-box" id="previewBox">
         <img id="previewImg" alt="公式预览" hidden />
+        <div class="preview-num" id="previewNum" hidden></div>
         <div class="preview-empty" id="previewEmpty">
           <div class="empty-title" id="emptyTitle">在上方输入 LaTeX，或点「模板」里的图标拼一个</div>
           <div class="examples" id="examples">

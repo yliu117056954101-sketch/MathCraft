@@ -175,6 +175,22 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 .seg #btnFontFollow { padding: 0 5px; }
 .sep { width: 1px; height: 16px; background: #e4e8f0; margin: 0 1px; }
 
+/* 编号括号选项（1.6.9 起） */
+.num-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  background: #fbfcfe;
+  font-size: 11px;
+  color: var(--muted);
+}
+.num-row .num-lbl { color: #5b6577; }
+.num-row .seg button { height: 21px; padding: 0 8px; font-size: 11px; }
+.num-row .num-hint { font-size: 10px; color: var(--faint); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 330px) { .num-row .num-hint { display: none; } }
+
 /* ---------- 卡片通用 ---------- */
 .card-head {
   display: flex;
@@ -350,6 +366,7 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
   font-weight: 600;
 }
 .preview-box {
+  position: relative;
   flex: 1 1 auto;
   min-height: 88px;
   padding: 10px 12px;
@@ -677,3 +694,18 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 .ac-item .ac-cmd { font-family: Consolas, "Cascadia Mono", "Courier New", monospace; font-size: 12px; font-weight: 600; color: #1d6ff2; }
 .ac-item .ac-desc { font-size: 11px; color: #7c8798; overflow: hidden; text-overflow: ellipsis; }
 .ac-item.active { background: rgba(29, 111, 242, 0.12); }
+
+/* 预览：行间编号外置显示（右侧文本叠显，支持中文/英文括号） */
+.preview-num {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: "Times New Roman", "SimSun", "宋体", serif;
+  color: #172033;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+.preview-num[hidden] { display: none; }

@@ -156,6 +156,76 @@ const itD = await lastItem();
 if (!itD || itD.numberTag) fail('内部 \\tag 不应外置: ' + JSON.stringify(itD));
 console.log('8d) 花括号内 \\tag 不外置（numberTag=null）');
 
+// 9) 编号括号样式：英文 ( ) / 中文（ ），预览右侧文本随样式变化，导出 numberTag 同步
+await resetMock();
+await page.click('#btnBrEn');
+await page.waitForTimeout(150);
+await setSrc('x=a+b \\tag{1}');
+await page.waitForTimeout(400);
+let pv9 = await page.evaluate(() => {
+  const pn = document.getElementById('previewNum');
+  return { hidden: pn.hidden, text: pn.textContent, en: document.getElementById('btnBrEn').classList.contains('active'), zh: document.getElementById('btnBrZh').classList.contains('active'), imgHidden: document.getElementById('previewImg').hidden };
+});
+if (pv9.hidden || pv9.text !== '(1)' || !pv9.en || pv9.zh || pv9.imgHidden) fail('英文括号预览不对: ' + JSON.stringify(pv9));
+await page.click('#btnOk');
+await page.waitForTimeout(450);
+let it9 = await lastItem();
+if (!it9 || !it9.numberTag || it9.numberTag.text !== '(1)' || it9.numberTag.raw !== '1') fail('英文括号导出不对: ' + JSON.stringify(it9));
+console.log('9a) 英文括号：预览右侧显示 (1)，导出 numberTag.text=(1)');
+
+await resetMock();
+await page.click('#btnBrZh');
+await page.waitForTimeout(400);
+pv9 = await page.evaluate(() => {
+  const pn = document.getElementById('previewNum');
+  return { hidden: pn.hidden, text: pn.textContent, en: document.getElementById('btnBrEn').classList.contains('active'), zh: document.getElementById('btnBrZh').classList.contains('active'), stored: localStorage.getItem('mathcraft.numberBracket') };
+});
+if (pv9.hidden || pv9.text !== '（1）' || pv9.en || !pv9.zh || pv9.stored !== 'zh') fail('中文括号预览不对: ' + JSON.stringify(pv9));
+await page.click('#btnOk');
+await page.waitForTimeout(450);
+it9 = await lastItem();
+if (!it9 || !it9.numberTag || it9.numberTag.text !== '（1）' || it9.numberTag.raw !== '1' || it9.latex !== 'x=a+b \\tag{1}') fail('中文括号导出不对: ' + JSON.stringify(it9));
+await page.screenshot({ path: `${OUT}/ed_zh_bracket.png` });
+console.log('9b) 中文括号：预览右侧显示 （1），导出 numberTag.text=（1），latex 仍保留原始 \\tag{1}');
+
+// 9d) 中文括号 + 段落无法外置编号：退回图内编号，必须明确提示此处只能英文括号（不静默）
+await resetMock();
+await page.evaluate(() => {
+  const st = window.__formulaEditor;
+  if (!st.__origInsert) st.__origInsert = st.bridge.insertFormula.bind(st.bridge);
+  let n = 0;
+  st.bridge.insertFormula = async (f) => {
+    n += 1;
+    if (n === 1) return { ok: false, fallbackInline: true, message: "模拟段落非空" };
+    return st.__origInsert(f);
+  };
+});
+await setSrc('y=c+d \\tag{2}');
+await page.waitForTimeout(300);
+await page.click('#btnOk');
+await page.waitForTimeout(500);
+const fb9 = await page.evaluate(() => ({
+  err: document.getElementById('editorError').textContent,
+  item: (() => { const a = window.__formulaEditor.mock.items; return a.length ? { latex: a[a.length - 1].latex, display: a[a.length - 1].display, numberTag: a[a.length - 1].numberTag } : null; })(),
+}));
+if (!fb9.err.includes('只能显示英文括号') || !fb9.item || fb9.item.numberTag || fb9.item.latex !== 'y=c+d \\tag{2}') {
+  fail('中文括号回退提示不对: ' + JSON.stringify(fb9));
+}
+await page.evaluate(() => { const st = window.__formulaEditor; if (st.__origInsert) { st.bridge.insertFormula = st.__origInsert; delete st.__origInsert; } });
+await page.click('#btnDisplay');
+await page.waitForTimeout(150);
+console.log('9d) 中文括号 + 无法外置：退回图内编号并常驻提示「此处只能显示英文括号 (1)」');
+
+// 9c) 行内模式不显示右侧编号
+await page.click('#btnInline');
+await page.waitForTimeout(350);
+pv9 = await page.evaluate(() => ({ hidden: document.getElementById('previewNum').hidden, text: document.getElementById('previewNum').textContent }));
+if (!pv9.hidden || pv9.text !== '') fail('行内不应显示右侧编号: ' + JSON.stringify(pv9));
+// 恢复默认英文括号，避免污染后续/下次打开
+await page.click('#btnBrEn');
+await page.waitForTimeout(200);
+console.log('9c) 行内模式不显示外置编号；已恢复英文括号默认');
+
 console.log('pageerrors:', JSON.stringify(errors));
 if (errors.length) fail('页面报错: ' + errors.join('; '));
 console.log('EDITOR ENHANCE TEST PASSED');

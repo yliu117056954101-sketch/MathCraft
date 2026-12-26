@@ -375,23 +375,33 @@
           cands.push(c);
         } catch (e) {}
       };
+      // 图形自身 Range 的起止位置优先（1.6.9）：TypeText("\t") 之后 caret 可能过期/差 1，
+      // 用图形范围的 Start/End 构造候选；shRange 仅作兜底（个别 WPS 版本它的 InlineShapes 判据不成立）
+      let shapeA = NaN;
+      try {
+        const r = sh && sh.Range;
+        if (r) {
+          shapeA = Number(r.Start);
+          const shapeB = Number(r.End);
+          if (isFinite(shapeA)) add(mk("docRange@shapeA", shapeA, shapeA + 1));
+          if (isFinite(shapeB)) add(mk("docRange@shapeB-1", shapeB - 1, shapeB));
+          add(mk("shRange", shapeA, shapeB));
+        }
+      } catch (e) {}
       if (isFinite(pos) && pos >= 0) {
         add(mk("docRange@" + pos, pos, pos + 1));
         add(mk("docRange@" + (pos - 1), pos - 1, pos));
       }
-      try {
-        const r = sh && sh.Range;
-        if (r) add(mk("shRange", Number(r.Start), Number(r.End)));
-      } catch (e) {}
       if (!cands.length) {
         console.warn("MathCraft: 公式基线未下移（找不到单字符插图范围）", pt);
         return false;
       }
       // 防扩散探针：插入点左侧正文文字的字符位置（设置前后应保持不变）
       let probe = null, probeBefore = null;
+      const ppos = isFinite(shapeA) && shapeA > 0 ? shapeA : pos;
       try {
-        if (isFinite(pos) && pos > 0) {
-          const p0 = doc.Range(pos - 1, pos);
+        if (isFinite(ppos) && ppos > 0) {
+          const p0 = doc.Range(ppos - 1, ppos);
           if (!isObjChar(p0)) {
             const v = Number(p0.Font.Position);
             if (isFinite(v)) { probe = p0; probeBefore = v; }
@@ -554,6 +564,27 @@
           try { if (typeof sel.TypeBackspace === "function") await sel.TypeBackspace(); } catch (e2) {}
           return { fallbackInline: true, message: e && e.message ? e.message : String(e) };
         }
+        // 校验图片基线位移确实生效（1.6.9）：TypeText("\t") 后 caret 可能过期导致 _applyBaseline 没命中；
+        // 用图形 Range 起点重试一次，并读取图片实际字符位移供编号垂直居中计算（宿主是否支持图片 position 都能对齐）
+        let imgPos = 0;
+        try {
+          const wantPos = (Number(f.belowBaselinePt) || 0) >= 0.5 ? -Math.round(Number(f.belowBaselinePt)) : 0;
+          let cur = NaN;
+          let sa = NaN;
+          try { sa = Number(sh.Range && sh.Range.Start); } catch (e) { sa = NaN; }
+          try { cur = Number(sh.Range.Font.Position); } catch (e) { cur = NaN; }
+          if (!isFinite(cur) && isFinite(sa)) {
+            try { cur = Number(doc.Range(sa, sa + 1).Font.Position); } catch (e) { cur = NaN; }
+          }
+          if (wantPos !== 0 && !(isFinite(cur) && Math.abs(cur - wantPos) <= 0.4) && isFinite(sa) && sa >= 0) {
+            await this._applyBaseline(sh, f, sa);
+            try { cur = Number(sh.Range.Font.Position); } catch (e) { cur = NaN; }
+            if (!isFinite(cur)) {
+              try { cur = Number(doc.Range(sa, sa + 1).Font.Position); } catch (e) { cur = NaN; }
+            }
+          }
+          imgPos = isFinite(cur) ? cur : wantPos;
+        } catch (e) { imgPos = 0; }
         // 图后 tab + 编号文本（1.6.8）：优先用 Range.InsertAfter 直接写（不依赖 Selection.Collapse/Start，
         // WPS 12.1 里选中图后 Collapse/Start 取不到会把编号吞掉）；失败再用选中图→Collapse→TypeText 兜底
         const numText = String(f.numberTag.text || "");
@@ -584,8 +615,9 @@
                 const t0 = after + 1;
                 const rt = doc.Range(t0, t0 + numText.length);
                 try { rt.Font.Size = f.fontSize; } catch (e) {}
-                const hgt = Number(f.heightPt) || 0, below = Number(f.belowBaselinePt) || 0;
-                const shift = Math.round(((hgt / 2 - below) - 0.30 * (Number(f.fontSize) || 12)) * 2) / 2;
+                const hgt = Number(f.heightPt) || 0;
+                // 图片中心（相对文字基线）= 图高/2 + 图片实际字符位移；编号视觉中心约在基线上 0.30em
+                const shift = Math.round(((hgt / 2 + imgPos) - 0.30 * (Number(f.fontSize) || 12)) * 2) / 2;
                 if (isFinite(shift) && Math.abs(shift) >= 1.5) {
                   const before = Number(rt.Font.Position);
                   rt.Font.Position = shift;

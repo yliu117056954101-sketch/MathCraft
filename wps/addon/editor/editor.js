@@ -15,6 +15,7 @@
     symCat: 0,
     palTab: "tpl",
     display: false,
+    bracket: "en", // 编号括号样式：en=() / zh=（）（localStorage 持久化）
     fontSize: 12,
     fontFollow: true, // 新建公式时跟随光标/选区文字的字号；点 A−/A+ 或载入已有公式则切为手动
     ctxBusy: false,
@@ -41,6 +42,21 @@
     el.classList.add("show");
     clearTimeout(toast._t);
     toast._t = setTimeout(() => el.classList.remove("show"), 2200);
+  }
+
+  /** 编号括号样式：en=英文圆括号 ( ) / zh=中文全角括号（ ）（localStorage 持久化） */
+  function loadBracket() {
+    try { return localStorage.getItem("mathcraft.numberBracket") === "zh" ? "zh" : "en"; } catch (e) { return "en"; }
+  }
+  function fmtNumber(tag, style) {
+    return style === "zh" ? "（" + tag + "）" : "(" + tag + ")";
+  }
+  function setBracket(style) {
+    state.bracket = style === "zh" ? "zh" : "en";
+    try { localStorage.setItem("mathcraft.numberBracket", state.bracket); } catch (e) {}
+    updateChrome();
+    refresh();
+    toast(state.bracket === "zh" ? "编号括号已切为中文：（1）" : "编号括号已切为英文：(1)");
   }
 
   // ---------- 源码读写 / 规范化 ----------
@@ -790,6 +806,9 @@
     $("btnInline").classList.toggle("active", !state.display);
     $("btnDisplay").classList.toggle("active", state.display);
     $("lblMode").textContent = state.display ? "行间" : "行内";
+    const be = $("btnBrEn"), bz = $("btnBrZh");
+    if (be) be.classList.toggle("active", state.bracket !== "zh");
+    if (bz) bz.classList.toggle("active", state.bracket === "zh");
     const tex = getSource();
     const n = Array.from(tex).length;
     $("lblStatus").textContent =
@@ -816,6 +835,10 @@
     const img = $("previewImg");
     img.hidden = true;
     img.removeAttribute("src");
+    const pn = $("previewNum");
+    if (pn) { pn.hidden = true; pn.textContent = ""; }
+    const pbox = $("previewBox");
+    if (pbox) pbox.style.paddingRight = "";
     if (state.previewUrl) {
       URL.revokeObjectURL(state.previewUrl);
       state.previewUrl = null;
@@ -861,9 +884,19 @@
       updateOk();
       return;
     }
+    // 行间 + 顶层 \tag：预览按外置编号展示——只画公式本体，编号用右侧文本叠显（随编号括号设置变中文/英文）
+    let previewSrc = v.norm;
+    let previewNumText = "";
+    if (state.display) {
+      const tt = splitTopTag(v.norm);
+      if (tt.tag && tt.base) {
+        previewSrc = tt.base;
+        previewNumText = tt.star ? tt.tag : fmtNumber(tt.tag, state.bracket);
+      }
+    }
     let png;
     try {
-      png = eqx.renderLatex(v.norm, 56 * state.zoom, state.display);
+      png = eqx.renderLatex(previewSrc, 56 * state.zoom, state.display);
     } catch (e) {
       state.valid = false;
       showError("渲染失败：" + (e && e.message ? e.message : e), false);
@@ -901,6 +934,21 @@
     img.src = loaded.url;
     img.hidden = false;
     $("previewEmpty").hidden = true;
+    const pn = $("previewNum");
+    const pbox = $("previewBox");
+    if (pn) {
+      if (previewNumText) {
+        pn.textContent = previewNumText;
+        pn.style.fontSize = Math.max(12, Math.round(56 * state.zoom)) + "px";
+        pn.hidden = false;
+        // 右侧编号已显示：给预览区右侧留出编号宽度，公式整体居中时不与编号重叠
+        if (pbox) pbox.style.paddingRight = (pn.offsetWidth + 22) + "px";
+      } else {
+        pn.hidden = true;
+        pn.textContent = "";
+        if (pbox) pbox.style.paddingRight = "";
+      }
+    }
   }
 
   // ---------- 导出 / 提交 ----------
@@ -976,7 +1024,7 @@
       const tt = splitTopTag(norm);
       if (tt.tag && tt.base) {
         renderSrc = tt.base;
-        numberTag = { text: tt.star ? tt.tag : "(" + tt.tag + ")", raw: tt.tag, star: tt.star };
+        numberTag = { text: tt.star ? tt.tag : fmtNumber(tt.tag, state.bracket), raw: tt.tag, star: tt.star };
       }
     }
     const rawPng = eqx.renderLatex(renderSrc, 288, state.display);
@@ -1091,13 +1139,23 @@
       if (wasEditing) res = await state.bridge.replaceFormula(state.editingId, f);
       else res = await state.bridge.insertFormula(f);
       // 外置编号不可用（段落非空 / 旧式公式 / 宿主不支持制表位）：退回图内编号重试一次
+      // 括号样式只作用于外置编号文本；退回图内编号时数学字体没有全角括号，只能英文括号，必须明确提示
       if (res && !res.ok && res.fallbackInline && f.numberTag) {
+        const zhFallback = state.bracket === "zh" && !f.numberTag.star;
         try {
           f = await exportFormula(v.norm, true);
           if (state.bridge.prepareFormula) { try { await state.bridge.prepareFormula(f); } catch (e) {} }
           res = wasEditing ? await state.bridge.replaceFormula(state.editingId, f) : await state.bridge.insertFormula(f);
         } catch (e) {
           console.warn("MathCraft: 回退图内编号失败", e);
+        }
+        if (zhFallback) {
+          const tip = "该段落无法使用外置编号版式（段落非空或选区受限），编号已退回公式图内；内置数学字体没有全角括号，此处只能显示英文括号 (1)";
+          if (res && res.ok) {
+            res = Object.assign({}, res, { warning: (res.warning ? res.warning + "；" : "") + tip });
+          } else if (res) {
+            res = Object.assign({}, res, { message: ((res.message || "未知错误") + "；" + tip) });
+          }
         }
       }
       if (res && res.ok) {
@@ -1372,6 +1430,8 @@
       state.zoom = Math.min(3.0, state.zoom * 1.2);
       refresh();
     });
+    bind("btnBrEn", () => setBracket("en"));
+    bind("btnBrZh", () => setBracket("zh"));
     bind("btnNew", () => {
       resetEditor(true);
       renderMockDoc();
@@ -1811,6 +1871,7 @@
 
   async function init() {
     try {
+      state.bracket = loadBracket();
       const eqx = await window.Eqx.load("wasm/eqx_wasm.wasm");
       state.eqx = eqx;
       state.meta = eqx.meta();

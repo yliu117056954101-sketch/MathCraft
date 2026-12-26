@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.6.8";
+const VERSION: &str = "1.6.9";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -108,12 +108,13 @@ fn print_help() {
   mathcraft-cli tex2formula --docx FILE (--out OUT.docx | --in-place) [--size 12] [--dry-run]
                             扫描正文文本里的 LaTeX 定界符（$…$ / $$…$$ / \(…\) / \[…\]）批量转成公式图片（同一 run 内）
   mathcraft-cli number  --docx FILE (--out OUT.docx | --in-place) [--style continuous|chapter|section] [--sep .] [--start N]
-                            [--force] [--update-refs] [--dry-run]
+                            [--paren en|zh] [--force] [--update-refs] [--dry-run]
                             给行间公式编号：独占一段的行间公式默认外置编号（公式居中、编号右对齐到文本区右缘，
                             用段落制表位排版；alt 元数据仍保留 \tag{{编号}}）；段落里有正文时回退图内编号；
-                            --inline-tag 始终把编号画进公式图；--force 重排已有编号；chapter/section 按 1/2 级标题数字自动分章；
+                            --paren en|zh 编号括号：en=() / zh=（）（默认 en）；--inline-tag 始终把编号画进公式图；
+                            --force 重排已有编号；chapter/section 按 1/2 级标题数字自动分章；
                             --update-refs 同时刷新正文里的 {{ref:name}}/{{eqref:name}} 引用）
-  mathcraft-cli refs    --docx FILE (--out OUT.docx | --in-place) [--dry-run]
+  mathcraft-cli refs    --docx FILE (--out OUT.docx | --in-place) [--paren en|zh] [--dry-run]
                             按公式的 \tag{{编号}} 与 \label{{name}} 刷新正文里的 {{ref:name}}（编号）/ {{eqref:name}}（(编号)）引用
   mathcraft-cli fix-baseline --docx IN (--out OUT | --in-place)
   mathcraft-cli update  [--check | --download | --install]
@@ -1908,14 +1909,16 @@ fn cmd_list(a: &Args) -> Result<Value, String> {
             let tcell = cells
                 .iter()
                 .find(|c| c.start <= h.draw_start && h.draw_start < c.end);
+            let numbered = h.display && hit_in_numbered_paragraph(&ctx.doc_xml, h);
             json!({
                 "index": i,
                 "latex": h.latex,
                 "fontSize": h.size,
                 "display": h.display,
                 "positionHalfPt": h.pos_half_pt.unwrap_or(0),
-                // 行间须有负值 position；行内无 position（--no-baseline）不算错，正值算错
-                "positionOk": h.pos_half_pt.map_or(!h.display, |v| v < 0),
+                // 行间须有负值 position；外置编号段例外（图不位移，编号文本自己上移）；行内无 position（--no-baseline）不算错，正值算错
+                "positionOk": if numbered { h.pos_half_pt.unwrap_or(0) == 0 } else { h.pos_half_pt.map_or(!h.display, |v| v < 0) },
+                "numberLayout": numbered,
                 "paragraphIndex": para_idx,
                 "inTable": tcell.is_some(),
                 "row": tcell.map(|c| c.row),
@@ -2184,9 +2187,10 @@ fn cmd_batch_redraw(a: &Args) -> Result<Value, String> {
         } else {
             h.latex.clone()
         };
+        let numbered_para = hit_in_numbered_paragraph(&ctx.doc_xml, h);
         match render_formula(&render_latex, ns as f32, h.display) {
             Ok(mut r) => {
-                if a.has("no-baseline") {
+                if a.has("no-baseline") || numbered_para {
                     r.pos_half_pt = 0;
                 }
                 plan[i] = Some(r);
@@ -2264,7 +2268,12 @@ fn cmd_batch_retex(a: &Args) -> Result<Value, String> {
             new_latex.clone()
         };
         match render_formula(&render_latex, h.size.clamp(5, 96) as f32, h.display) {
-            Ok(r) => plan[i] = Some((new_latex, r)),
+            Ok(mut r) => {
+                if hit_in_numbered_paragraph(&ctx.doc_xml, h) {
+                    r.pos_half_pt = 0;
+                }
+                plan[i] = Some((new_latex, r));
+            }
             Err(e) => skipped.push(json!({"index": i, "latex": h.latex, "newLatex": new_latex, "error": e})),
         }
     }
@@ -2657,11 +2666,12 @@ fn find_labels(latex: &str) -> Vec<String> {
 /// 编号文本规范化成引用里显示的形式：去掉外层圆括号
 fn norm_ref_num(tag: &str) -> String {
     let t = tag.trim();
-    if t.len() >= 2 && t.starts_with('(') && t.ends_with(')') {
-        t[1..t.len() - 1].to_string()
-    } else {
-        t.to_string()
+    for (open, close) in [('(', ')'), ('（', '）')] {
+        if t.starts_with(open) && t.ends_with(close) && t.len() >= open.len_utf8() + close.len_utf8() {
+            return t[open.len_utf8()..t.len() - close.len_utf8()].to_string();
+        }
     }
+    t.to_string()
 }
 
 /// 扫描 1/2 级标题段落（pStyle 含 heading1/标题1 等）：(段落起始位置, 级别, 标题里的第一个整数)
@@ -2708,7 +2718,7 @@ fn scan_headings(xml: &str) -> Vec<(usize, u8, Option<i64>)> {
 }
 
 /// 刷新正文 <w:t> 里的引用占位：{eqref:name} → (编号)，{ref:name} → 编号；未解析的保留原样并记录
-fn update_ref_tokens(xml: &str, map: &BTreeMap<String, String>) -> (String, usize, Vec<String>) {
+fn update_ref_tokens(xml: &str, map: &BTreeMap<String, String>, zh_paren: bool) -> (String, usize, Vec<String>) {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut replaced = 0usize;
     let mut unresolved: Vec<String> = Vec::new();
@@ -2744,9 +2754,9 @@ fn update_ref_tokens(xml: &str, map: &BTreeMap<String, String>) -> (String, usiz
                             let total = tok.len() + end + 1;
                             if let Some(v) = map.get(&name) {
                                 if wrap {
-                                    out.push('(');
+                                    out.push(if zh_paren { '（' } else { '(' });
                                     out.push_str(v);
-                                    out.push(')');
+                                    out.push(if zh_paren { '）' } else { ')' });
                                 } else {
                                     out.push_str(v);
                                 }
@@ -3117,14 +3127,14 @@ fn build_numbered_paragraph(
 
 /// 编号文本相对基线的垂直微调（半磅）：让编号的视觉中心大致对准公式几何中心
 fn number_position_half_pt(r: &Rendered, size: f32) -> i64 {
-    let ascent = r.height_pt - r.below_pt;
-    let mid = (ascent - r.below_pt) / 2.0;
-    let text_mid = 0.30 * size;
-    let half = ((mid - text_mid) * 2.0).round() as i64;
+    // 外置编号段里公式图不做基线位移（图底边在基线上），公式几何中心在基线上方 图高/2；
+    // 编号文本视觉中心约在基线上方 0.30em（含中文括号也近似）；上移差即编号 w:position（半磅，正=上移）。
+    let shift = r.height_pt / 2.0 - 0.30 * size;
+    let half = (shift * 2.0).round() as i64;
     if half.abs() <= 1 {
         0
     } else {
-        half.clamp(-30, 80)
+        half.clamp(-30, 200)
     }
 }
 
@@ -3152,6 +3162,11 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
     let force = a.has("force");
     let update_refs = a.has("update-refs");
     let inline_tag = a.has("inline-tag");
+    let paren = a.get("paren").unwrap_or("en").to_string();
+    if !matches!(paren.as_str(), "en" | "zh") {
+        return Err(format!("--paren 只支持 en / zh，收到：{paren}"));
+    }
+    let zh_paren = paren == "zh";
     let input = Path::new(docx_in);
     let mut ctx = Ctx::load(input)?;
     let hits = scan_formulas(&ctx.doc_xml);
@@ -3218,6 +3233,8 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
         // 编号显示文本：\tag{1} → (1)，\tag*{A} → A（星号版不加圆括号）
         let num_text = if tag_star {
             tag_text.clone()
+        } else if zh_paren {
+            format!("（{}）", tag_text)
         } else {
             format!("({})", tag_text)
         };
@@ -3236,8 +3253,15 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
                 tagged_latex.clone()
             };
             match render_formula(&render_latex, size as f32, h.display) {
-                Ok(r) => {
-                    let num_pos_half = number_position_half_pt(&r, size as f32);
+                Ok(mut r) => {
+                    // 外置编号版式：公式图不做基线位移（w:position 省略），编号按「图高/2 − 0.3em」上移到公式中心；
+                    // 不受宿主是否支持图片 run 的 w:position 影响（1.6.9）
+                    let num_pos_half = if can_align {
+                        r.pos_half_pt = 0;
+                        number_position_half_pt(&r, size as f32)
+                    } else {
+                        0
+                    };
                     if can_align {
                         aligned += 1;
                         layout = "aligned";
@@ -3299,7 +3323,7 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
     let mut refs_updated = 0usize;
     let mut unresolved: Vec<String> = Vec::new();
     if update_refs {
-        let (xml2, n, unr) = update_ref_tokens(&ctx.doc_xml, &refmap);
+        let (xml2, n, unr) = update_ref_tokens(&ctx.doc_xml, &refmap, zh_paren);
         ctx.doc_xml = xml2;
         refs_updated = n;
         unresolved = unr;
@@ -3319,6 +3343,7 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
         "start": start,
         "force": force,
         "inlineTag": inline_tag,
+        "paren": paren,
         "number": numbered,
         "kept": kept,
         "aligned": aligned,
@@ -3337,6 +3362,10 @@ fn cmd_refs(a: &Args) -> Result<Value, String> {
     let docx_in = a.need("docx")?;
     let (in_place, out) = require_out_or_inplace(a)?;
     let dry_run = a.has("dry-run");
+    let paren = a.get("paren").unwrap_or("en").to_string();
+    if !matches!(paren.as_str(), "en" | "zh") {
+        return Err(format!("--paren 只支持 en / zh，收到：{paren}"));
+    }
     let input = Path::new(docx_in);
     let mut ctx = Ctx::load(input)?;
     let hits = scan_formulas(&ctx.doc_xml);
@@ -3358,7 +3387,7 @@ fn cmd_refs(a: &Args) -> Result<Value, String> {
             None => labels_without_number += 1,
         }
     }
-    let (xml2, n, unresolved) = update_ref_tokens(&ctx.doc_xml, &map);
+    let (xml2, n, unresolved) = update_ref_tokens(&ctx.doc_xml, &map, paren == "zh");
     ctx.doc_xml = xml2;
     let written = if dry_run {
         None
@@ -3371,6 +3400,7 @@ fn cmd_refs(a: &Args) -> Result<Value, String> {
         "docx": written,
         "dryRun": dry_run,
         "labels": map.len(),
+        "paren": paren,
         "updated": n,
         "unresolved": unresolved,
         "labelsWithoutNumber": labels_without_number,
@@ -3413,12 +3443,21 @@ fn check_document_baseline(xml: &str) -> BaselineCheck {
         } else {
             c.inline_total += 1;
         }
+        let numbered = h.display && hit_in_numbered_paragraph(xml, h);
         match h.pos_half_pt {
-            Some(v) if v < 0 => {}
+            Some(v) if v < 0 => {
+                if numbered {
+                    // 外置编号段：图不做基线位移，出现负值属于旧版/异常，计入可修复
+                    c.display_positive += 1;
+                    c.samples.push((i, "外置编号公式不应有基线位移", h.pos_half_pt));
+                }
+            }
             None | Some(0) => {
                 if h.display {
-                    c.display_missing += 1;
-                    c.samples.push((i, "行间缺 position", h.pos_half_pt));
+                    if !numbered {
+                        c.display_missing += 1;
+                        c.samples.push((i, "行间缺 position", h.pos_half_pt));
+                    }
                 } else {
                     c.inline_missing += 1;
                 }
@@ -3427,7 +3466,7 @@ fn check_document_baseline(xml: &str) -> BaselineCheck {
                 // 余下只可能是正值：position 为正会把公式上移，不符合基线补偿（应为负值）
                 if h.display {
                     c.display_positive += 1;
-                    c.samples.push((i, "行间 position 为正", h.pos_half_pt));
+                    c.samples.push((i, if numbered { "外置编号公式不应有基线位移" } else { "行间 position 为正" }, h.pos_half_pt));
                 } else {
                     c.inline_positive += 1;
                 }
@@ -3597,10 +3636,19 @@ fn fix_baseline_xml(xml: &str) -> Result<(String, FixStats), String> {
         if h.run_start >= h.run_end || h.run_end > xml.len() {
             return Err("公式 run 范围异常".into());
         }
-        let size = h.size.clamp(5, 96) as f32;
-        let r = render_formula(&h.latex, size, h.display)?;
-        // 行内与行间都按 belowBaselinePt 写 w:position（行间用于与同段手写编号对齐基线）
-        let expected = if r.pos_half_pt == 0 { None } else { Some(r.pos_half_pt) };
+        // 外置编号段（tab+公式+tab+编号文本）：图不做基线位移，编号文本的 w:position 归编号功能维护，整段保护
+        let numbered = h.display && hit_in_numbered_paragraph(xml, h);
+        let expected = if numbered {
+            if let Some((ps, pe)) = enclosing_paragraph(xml, h.draw_start) {
+                protected.push((ps, pe));
+            }
+            None
+        } else {
+            let size = h.size.clamp(5, 96) as f32;
+            let r = render_formula(&h.latex, size, h.display)?;
+            // 行内与行间都按 belowBaselinePt 写 w:position（行间用于与同段手写编号对齐基线）
+            if r.pos_half_pt == 0 { None } else { Some(r.pos_half_pt) }
+        };
         let run = &xml[h.run_start..h.run_end];
         let old_pos = find_position(run);
         // 只有「旧值 ≠ 期望值」才改公式 run：本来已经正确的（如 -10 对 -10）原样保留，
@@ -3966,8 +4014,9 @@ mod tests {
         // labels
         assert_eq!(find_labels("x \\label{a} + y \\label{b}"), vec!["a", "b"]);
         assert!(find_labels("x+y").is_empty());
-        // 引用编号规范化
+        // 引用编号规范化（英文/中文括号都剥）
         assert_eq!(norm_ref_num("(2.3)"), "2.3");
+        assert_eq!(norm_ref_num("（2.3）"), "2.3");
         assert_eq!(norm_ref_num("2.3"), "2.3");
     }
 
@@ -3976,10 +4025,14 @@ mod tests {
         let mut map = BTreeMap::new();
         map.insert("energy".to_string(), "1.2".to_string());
         let xml = r#"<w:p><w:r><w:t xml:space="preserve">见式 {eqref:energy} 与 {ref:energy}，以及 {eqref:missing}。</w:t></w:r></w:p>"#;
-        let (out, n, unresolved) = update_ref_tokens(xml, &map);
+        let (out, n, unresolved) = update_ref_tokens(xml, &map, false);
         assert_eq!(n, 2);
         assert_eq!(unresolved, vec!["missing".to_string()]);
         assert!(out.contains("见式 (1.2) 与 1.2，以及 {eqref:missing}。"), "{out}");
+        // 中文括号
+        let (out_zh, n2, _) = update_ref_tokens(xml, &map, true);
+        assert_eq!(n2, 2);
+        assert!(out_zh.contains("见式 （1.2） 与 1.2，以及 {eqref:missing}。"), "{out_zh}");
     }
 
     #[test]
@@ -4098,11 +4151,15 @@ mod tests {
 
     #[test]
     fn number_position_half_pt_centers_on_formula() {
-        let r = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 30.0, below_pt: 8.0, pos_half_pt: 0 };
-        // 公式中点 (30-8-8)/2 = 7pt 在基线上；12pt 文本中心 3.6pt → 上移 3.4pt ≈ 7 半磅
-        assert_eq!(number_position_half_pt(&r, 12.0), 7);
-        let flat = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 14.0, below_pt: 3.0, pos_half_pt: 0 };
-        // 小公式：(14-6)/2=4pt，中点 3.6pt → 0.4pt → 1 半磅以内取 0
-        assert_eq!(number_position_half_pt(&flat, 12.0), 0);
+        // 图不位移方案：上移 = 图高/2 − 0.30×字号（12pt → 3.6pt）
+        // 分式 rac{dx}{dy} 高 28.17pt：14.085 − 3.6 = 10.485pt → 20.97 → 21 半磅
+        let frac = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 28.17, below_pt: 11.21, pos_half_pt: 0 };
+        assert_eq!(number_position_half_pt(&frac, 12.0), 21);
+        // 小公式 x=a+b 高 10.33pt：5.165 − 3.6 = 1.565pt → 3 半磅
+        let flat = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 10.33, below_pt: 1.51, pos_half_pt: 0 };
+        assert_eq!(number_position_half_pt(&flat, 12.0), 3);
+        // 很扁的公式（上移很小）取 0
+        let tiny = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 6.0, below_pt: 1.0, pos_half_pt: 0 };
+        assert_eq!(number_position_half_pt(&tiny, 12.0), 0);
     }
 }

@@ -1,5 +1,12 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.6.8 · Windows 64 位 · 离线安装包
+版本 1.6.9 · Windows 64 位 · 离线安装包
+
+1.6.9 更新要点（编号括号可选 + 垂直对齐加固）
+  · 编号括号：面板新增 ( ) / （ ） 切换（默认英文括号）；行间 + \tag{编号} 的外置编号按所选样式显示；
+    预览改为公式本体居中 + 右侧编号本体叠显；CLI number / refs 新增 --paren en|zh。
+  · 垂直对齐：外置编号段公式图不做基线位移、编号上移到公式垂直中心（半磅 w:position）；
+    面板插图后校验基线与图片实际位移并按实际值算编号上移量；不同宿主下编号都与公式垂直居中。
+  · list/doctor/fix-baseline/redraw/retex 识别外置编号段（不再误报或清掉编号的 w:position）。
 
 1.6.8 更新要点（面板行间编号写入修正）
   · 修复 1.6.7 面板行间 + \tag{编号} 插入后只有公式图、图后编号没写出来的问题：
@@ -528,8 +535,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.6.8 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.8。
+  update --skip 1.6.9 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.9。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
