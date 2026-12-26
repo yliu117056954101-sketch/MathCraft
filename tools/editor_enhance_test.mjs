@@ -407,9 +407,19 @@ let st12 = await page.evaluate(() => ({
   settingsInNumRow: !!(document.getElementById('numRow') && document.getElementById('numRow').contains(document.getElementById('btnSettings'))),
   autoNum: document.getElementById('setAutoNumber').checked,
   autoRefsOn: document.getElementById('setAutoRefs').checked,
+  numLabel: document.querySelector('#numRow .num-lbl').textContent,
+  renumInNumRow: document.getElementById('numRow').contains(document.getElementById('btnRenumber')),
+  refreshInNumRow: document.getElementById('numRow').contains(document.getElementById('btnRefreshRefs')),
+  refreshInRefRow: document.getElementById('refRow').contains(document.getElementById('btnRefreshRefs')),
+  renumText: document.getElementById('btnRenumber').textContent,
+  refreshText: document.getElementById('btnRefreshRefs').textContent,
+  refLabel: document.querySelector('#refRow .num-lbl').textContent,
 }));
 if (st12.hidden || !st12.numEn || st12.numZh || !st12.refEn || st12.refZh || !st12.kindEq || st12.kindNum || st12.hasOldBtn || !st12.hasInsert || st12.pvNum !== '(1)' || st12.pvRef !== '(1)' || !st12.settingsInTopbar || st12.settingsInNumRow || !st12.autoNum || !st12.autoRefsOn) {
   fail('设置界面初始状态不对: ' + JSON.stringify(st12));
+}
+if (st12.numLabel !== '更新' || !st12.renumInNumRow || !st12.refreshInNumRow || st12.refreshInRefRow || st12.renumText !== '重排编号' || st12.refreshText !== '刷新引用' || st12.refLabel !== '引用') {
+  fail('更新行/引用行布局不对（应为「更新 [重排编号] [刷新引用]」+「引用 [下拉] [插入]」）: ' + JSON.stringify(st12));
 }
 await page.click('#setNumZh');
 await page.click('#setRefEn');

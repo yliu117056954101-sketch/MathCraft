@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>公式编辑器 · MathCraft 1.7.4（WPS 加载项）</title>
+  <title>公式编辑器 · MathCraft 1.7.5（WPS 加载项）</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="editor/editor.css" />
 </head>
@@ -11,7 +11,7 @@
   <div id="app">
     <div class="topbar">
       <span class="brand" aria-hidden="true">ƒx</span>
-      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.7.4（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.7.4</span></span>
+      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.7.5（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.7.5</span></span>
       <span class="subtitle" id="subtitle">初始化中…</span>
       <button id="btnSettings" class="gear-btn" type="button" title="格式与自动更新设置" aria-label="设置">⚙</button>
       <button id="btnUpdate" class="up-btn" type="button" title="检查更新与自动更新设置">更新<span id="upDot" class="up-dot" hidden></span></button>
@@ -42,9 +42,10 @@
       </span>
     </div>
 
-    <div class="num-row" id="numRow" title="行间公式 + \tag{编号/名字} 的编号与引用括号在顶栏「⚙ 设置」里配置">
-      <span class="num-lbl">编号</span>
+    <div class="num-row" id="numRow" title="行间公式 + \tag{编号/名字} 的编号与引用：更新编号/刷新引用都在这里；括号格式在顶栏「⚙ 设置」里配置">
+      <span class="num-lbl">更新</span>
       <button id="btnRenumber" class="renum-btn" type="button" title="按文档顺序重排编号：\tag{名字} 自动取顺序号，\tag{数字} 保持固定；先预览再应用">重排编号</button>
+      <button id="btnRefreshRefs" class="renum-btn" type="button" title="按当前编号刷新正文里的引用：先扫描预览，确认后应用">刷新引用</button>
       <span class="num-hint" id="numHint">编号 (1) · 引用 (1)</span>
     </div>
     <div class="renum-confirm" id="renumConfirm" hidden>
@@ -58,7 +59,6 @@
       <span class="num-lbl">引用</span>
       <select id="selRefName" title="选择要引用的公式名字（\tag{名字} 或 \label{名字}）"></select>
       <button id="btnInsertRef" type="button" title="在正文光标处插入引用（格式与括号在「⚙ 设置」里配置；随编号自动更新）">插入</button>
-      <button id="btnRefreshRefs" type="button" title="按当前编号刷新正文里的引用：先扫描预览，确认后应用">刷新引用</button>
     </div>
 
     <div class="modal-mask" id="settingsMask" hidden>
