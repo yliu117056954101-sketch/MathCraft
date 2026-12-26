@@ -341,6 +341,62 @@
   const KNOWN_ENVS = new Set(["pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "cases", "aligned", "align", "align*", "array", "split", "gather", "gather*", "multline", "multline*", "eqnarray", "eqnarray*"]);
 
   /** 返回 { ok, norm, error }：空源码时 ok=false 且 error 为空（未输入不是错误） */
+  /** 拆出顶层 \tag{...} / \tag*{...}：返回 { base, tag, star }（tag=null 表示无编号）。
+   *  \\tag 写进图内会紧贴公式，无法像论文编号那样靠右边距；行间外置编号时用此函数把编号文本摘出。 */
+  function splitTopTag(src) {
+    let depth = 0, env = 0, i = 0;
+    const n = src.length;
+    const cuts = [];
+    let tag = null, star = false;
+    while (i < n) {
+      const ch = src[i];
+      if (ch === "\\" && i + 1 < n) {
+        let j = i + 1;
+        if (/[A-Za-z]/.test(src[j])) {
+          while (j < n && /[A-Za-z]/.test(src[j])) j++;
+          const name = src.slice(i + 1, j);
+          if (name === "begin" && depth === 0) env++;
+          else if (name === "end" && depth === 0 && env > 0) env--;
+          else if (name === "tag" && depth === 0 && env === 0) {
+            let k = j;
+            let st = false;
+            if (k < n && src[k] === "*") { st = true; k++; }
+            while (k < n && (src[k] === " " || src[k] === "\t")) k++;
+            if (k < n && src[k] === "{") {
+              const start = k;
+              let d = 0;
+              while (k < n) {
+                if (src[k] === "{") d++;
+                else if (src[k] === "}") { d--; if (d === 0) { k++; break; } }
+                k++;
+              }
+              if (k > start + 1 && src[k - 1] === "}") {
+                const txt = src.slice(start + 1, k - 1).trim();
+                if (txt) { tag = txt; star = st; }
+                cuts.push([i, k]);
+              }
+            }
+            i = k;
+            continue;
+          }
+          i = j;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+      i++;
+    }
+    if (!cuts.length) return { base: src, tag: null, star: false };
+    let base = "";
+    let pos = 0;
+    for (const c of cuts) { base += src.slice(pos, c[0]); pos = c[1]; }
+    base += src.slice(pos);
+    return { base: base.trim(), tag: tag, star: star };
+  }
+
   function validateSource(src) {
     const norm = normalizeSource(src);
     if (!norm) return { ok: false, norm: "", error: "", pos: -1 };
@@ -910,9 +966,20 @@
     }
   }
 
-  async function exportFormula(norm) {
+  async function exportFormula(norm, inlineTagOnly) {
     const eqx = state.eqx;
-    const rawPng = eqx.renderLatex(norm, 288, state.display);
+    // 行间 + 顶层 \tag：图里只画公式本体（编号交给段落制表位右对齐）；latex 元数据仍保留完整 \tag。
+    // inlineTagOnly=true（外置版式不可用时的回退）或行内公式：编号画在图内，保持原行为。
+    let renderSrc = norm;
+    let numberTag = null;
+    if (state.display && !inlineTagOnly) {
+      const tt = splitTopTag(norm);
+      if (tt.tag && tt.base) {
+        renderSrc = tt.base;
+        numberTag = { text: tt.star ? tt.tag : "(" + tt.tag + ")", raw: tt.tag, star: tt.star };
+      }
+    }
+    const rawPng = eqx.renderLatex(renderSrc, 288, state.display);
     if (!rawPng || rawPng.length < 33) throw new Error("渲染结果为空，无法写入");
     // 288px/em 的 PNG，按目标磅值写入 DPI：自然尺寸 = 目标显示尺寸，WPS 插入时无需先撑大再缩回
     const png = pngWithDpi(rawPng, (288 * 72) / Math.max(5, state.fontSize));
@@ -925,7 +992,7 @@
     let belowBaselinePt = 0;
     if (baselineAlignEnabled()) {
       try {
-        const mt = eqx.renderMetrics(norm, 288, !!state.display);
+        const mt = eqx.renderMetrics(renderSrc, 288, !!state.display);
         const px = Number(mt && mt.belowBaselinePx) || 0;
         belowBaselinePt = Math.round(((px * state.fontSize) / 288) * 100) / 100;
       } catch (e) { belowBaselinePt = 0; }
@@ -941,6 +1008,7 @@
       widthPt: (wpx / 288) * state.fontSize,
       heightPt: (hpx / 288) * state.fontSize,
       belowBaselinePt,
+      numberTag,
     };
   }
 
@@ -1022,6 +1090,16 @@
       let res;
       if (wasEditing) res = await state.bridge.replaceFormula(state.editingId, f);
       else res = await state.bridge.insertFormula(f);
+      // 外置编号不可用（段落非空 / 旧式公式 / 宿主不支持制表位）：退回图内编号重试一次
+      if (res && !res.ok && res.fallbackInline && f.numberTag) {
+        try {
+          f = await exportFormula(v.norm, true);
+          if (state.bridge.prepareFormula) { try { await state.bridge.prepareFormula(f); } catch (e) {} }
+          res = wasEditing ? await state.bridge.replaceFormula(state.editingId, f) : await state.bridge.insertFormula(f);
+        } catch (e) {
+          console.warn("MathCraft: 回退图内编号失败", e);
+        }
+      }
       if (res && res.ok) {
         // 插入成功后也记住这个 shape / 条目，后续再点确定走替换，不会重复插入
         if (res.id != null) state.editingId = res.id;

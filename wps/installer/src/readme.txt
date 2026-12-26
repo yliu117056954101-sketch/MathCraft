@@ -1,5 +1,13 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.6.6 · Windows 64 位 · 离线安装包
+版本 1.6.7 · Windows 64 位 · 离线安装包
+
+1.6.7 更新要点（行间公式编号右对齐：公式居中、编号贴右边距）
+  · 行间公式 + \tag{编号}：编号不再紧贴公式，而是独占一段的行间公式自动「外置编号」——
+    段落设居中/右对齐两个制表位（读页面宽度与左右边距），公式居中、编号右对齐到右边距（同论文样式）。
+  · 外置编号时图片只画公式本体，alt 仍保留 \tag 便于再编辑；编号是真实文本可搜索复制，
+    正文 {ref:name}/{eqref:name} 引用照常刷新；行内公式、段落里有正文时仍用图内编号。
+  · CLI：mathcraft-cli number 默认外置编号（可重复编号幂等，--inline-tag 可保留图内编号）；
+    redraw / retex 对外置编号公式不会再重复画编号。
 
 1.6.6 更新要点（公式编号 + 交叉引用）
   · 引擎：\tag{编号} / \tag*{编号}（顶层）渲染为右侧编号（默认带圆括号），\label{name} 为零尺寸标签；
@@ -514,8 +522,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.6.6 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.6。
+  update --skip 1.6.7 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.7。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

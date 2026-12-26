@@ -26,7 +26,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.6.6";
+const VERSION: &str = "1.6.7";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -109,7 +109,9 @@ fn print_help() {
                             扫描正文文本里的 LaTeX 定界符（$…$ / $$…$$ / \(…\) / \[…\]）批量转成公式图片（同一 run 内）
   mathcraft-cli number  --docx FILE (--out OUT.docx | --in-place) [--style continuous|chapter|section] [--sep .] [--start N]
                             [--force] [--update-refs] [--dry-run]
-                            给行间公式编号（\tag{{编号}} 写进公式右侧；--force 重排已有编号；chapter/section 按 1/2 级标题数字自动分章；
+                            给行间公式编号：独占一段的行间公式默认外置编号（公式居中、编号右对齐到文本区右缘，
+                            用段落制表位排版；alt 元数据仍保留 \tag{{编号}}）；段落里有正文时回退图内编号；
+                            --inline-tag 始终把编号画进公式图；--force 重排已有编号；chapter/section 按 1/2 级标题数字自动分章；
                             --update-refs 同时刷新正文里的 {{ref:name}}/{{eqref:name}} 引用）
   mathcraft-cli refs    --docx FILE (--out OUT.docx | --in-place) [--dry-run]
                             按公式的 \tag{{编号}} 与 \label{{name}} 刷新正文里的 {{ref:name}}（编号）/ {{eqref:name}}（(编号)）引用
@@ -2175,7 +2177,14 @@ fn cmd_batch_redraw(a: &Args) -> Result<Value, String> {
         };
         let ns = ns.clamp(5, 96);
         new_sizes.push(ns);
-        match render_formula(&h.latex, ns as f32, h.display) {
+        // 外置编号版式：图片只画公式本体（	ag 由段落里的编号文本承担），alt 仍保留 	ag
+        let render_latex = if hit_in_numbered_paragraph(&ctx.doc_xml, h) {
+            let (base, _) = split_top_tag(&h.latex);
+            base.trim_end().to_string()
+        } else {
+            h.latex.clone()
+        };
+        match render_formula(&render_latex, ns as f32, h.display) {
             Ok(mut r) => {
                 if a.has("no-baseline") {
                     r.pos_half_pt = 0;
@@ -2248,7 +2257,13 @@ fn cmd_batch_retex(a: &Args) -> Result<Value, String> {
         }
         matched += 1;
         let new_latex = h.latex.replace(find, repl);
-        match render_formula(&new_latex, h.size.clamp(5, 96) as f32, h.display) {
+        let render_latex = if hit_in_numbered_paragraph(&ctx.doc_xml, h) {
+            let (base, _) = split_top_tag(&new_latex);
+            base.trim_end().to_string()
+        } else {
+            new_latex.clone()
+        };
+        match render_formula(&render_latex, h.size.clamp(5, 96) as f32, h.display) {
             Ok(r) => plan[i] = Some((new_latex, r)),
             Err(e) => skipped.push(json!({"index": i, "latex": h.latex, "newLatex": new_latex, "error": e})),
         }
@@ -2524,12 +2539,19 @@ fn cmd_tex2formula(a: &Args) -> Result<Value, String> {
 
 /// 拆出顶层 \tag{...} / \tag*{...}：返回 (去掉 tag 的 LaTeX, Some(编号文本))
 fn split_top_tag(latex: &str) -> (String, Option<String>) {
+    let (base, t) = split_top_tag_ex(latex);
+    (base, t.map(|(s, _)| s))
+}
+
+/// 同 split_top_tag，并返回 \tag*（星号版：编号不带圆括号）
+fn split_top_tag_ex(latex: &str) -> (String, Option<(String, bool)>) {
     let b = latex.as_bytes();
     let mut depth = 0i32;
     let mut env = 0i32;
     let mut i = 0usize;
     let mut cuts: Vec<(usize, usize)> = Vec::new();
-    let mut tag_text: Option<String> = None;
+    let mut tag_text: Option<(String, bool)> = None;
+    let mut tag_star = false;
     while i < b.len() {
         if b[i] == b'\\' && i + 1 < b.len() {
             let mut j = i + 1;
@@ -2551,7 +2573,9 @@ fn split_top_tag(latex: &str) -> (String, Option<String>) {
                     }
                     "tag" if depth == 0 && env == 0 => {
                         let mut k = j;
+                        let mut star = false;
                         if k < b.len() && b[k] == b'*' {
+                            star = true;
                             k += 1;
                         }
                         while k < b.len() && (b[k] == b' ' || b[k] == b'\t') {
@@ -2575,7 +2599,8 @@ fn split_top_tag(latex: &str) -> (String, Option<String>) {
                             if k > start + 1 && k <= b.len() && b[k - 1] == b'}' {
                                 let txt = latex[start + 1..k - 1].trim().to_string();
                                 if !txt.is_empty() {
-                                    tag_text = Some(txt);
+                                    tag_text = Some((txt, star));
+                                    tag_star = star;
                                 }
                                 cuts.push((i, k));
                             }
@@ -2609,6 +2634,7 @@ fn split_top_tag(latex: &str) -> (String, Option<String>) {
         pos = e;
     }
     out.push_str(&latex[pos..]);
+    let _ = tag_star;
     (out.trim_end().to_string(), tag_text)
 }
 
@@ -2758,6 +2784,358 @@ fn update_ref_tokens(xml: &str, map: &BTreeMap<String, String>) -> (String, usiz
 /// 给行间公式编号：把 \tag{编号} 写进公式（渲染在右侧，带圆括号），--force 时重排已有编号；
 /// --style chapter/section 按文档里 1/2 级标题（pStyle heading1/标题1 等）的数字自动分章分节；
 /// --update-refs 同时刷新正文 {ref:name}/{eqref:name} 引用。
+
+// ---------------- 行间公式外置编号（段落制表位：公式居中 / 编号右对齐） ----------------
+
+/// 文档文本区制表位（twips）：(文本区宽, 居中位置, 右缘位置)。读文档级 sectPr 的 pgSz/pgMar；
+/// 缺失时按 A4 + 1800 左右边距估算。Word/WPS 的 <w:tab w:pos> 以左边距为 0 起算。
+fn doc_text_tabs(xml: &str) -> (i64, i64, i64) {
+    let mut pw = 11906i64;
+    let mut left = 1800i64;
+    let mut right = 1800i64;
+    let mut gutter = 0i64;
+    if let Some(sp) = xml.rfind("<w:sectPr") {
+        if let Some(se) = find_from(xml, sp, "</w:sectPr>") {
+            let sec = &xml[sp..se];
+            if let Some(ps) = find_from(sec, 0, "<w:pgSz") {
+                if let Some(te) = tag_end(sec.as_bytes(), ps + 1) {
+                    if let Some(v) = attr_of_tag(&sec[ps..=te], "w:w")
+                        .and_then(|v| v.trim().parse::<i64>().ok())
+                    {
+                        pw = v;
+                    }
+                }
+            }
+            if let Some(pm) = find_from(sec, 0, "<w:pgMar") {
+                if let Some(te) = tag_end(sec.as_bytes(), pm + 1) {
+                    let t = &sec[pm..=te];
+                    if let Some(v) = attr_of_tag(t, "w:left").and_then(|v| v.trim().parse::<i64>().ok()) {
+                        left = v;
+                    }
+                    if let Some(v) = attr_of_tag(t, "w:right").and_then(|v| v.trim().parse::<i64>().ok()) {
+                        right = v;
+                    }
+                    if let Some(v) = attr_of_tag(t, "w:gutter").and_then(|v| v.trim().parse::<i64>().ok()) {
+                        gutter = v;
+                    }
+                }
+            }
+        }
+    }
+    let width = (pw - left - right - gutter).max(2000);
+    (width, width / 2, width)
+}
+
+/// 段落分类：能否整段重排为「公式居中 + 编号右对齐」
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParaKind {
+    /// 只含该公式（可带空白 run / 书签）
+    PlainExclusive,
+    /// 已是「tab + 公式 + tab + 编号文本」的整行版式（可重复编号重排）
+    NumberedLayout,
+    /// 段落里还有正文或其他内容：不做整行重排（回退图内编号）
+    Mixed,
+}
+
+/// 取 run 里 <w:t> 文本（拼接，反转义）
+fn run_plain_text(run_xml: &str) -> String {
+    let mut out = String::new();
+    let bytes = run_xml.as_bytes();
+    let mut i = 0usize;
+    while let Some(p) = find_from(run_xml, i, "<w:t") {
+        let na = bytes.get(p + 4).copied();
+        if !matches!(na, Some(b'>') | Some(b' ')) {
+            i = p + 4;
+            continue;
+        }
+        let Some(te) = tag_end(bytes, p + 1) else { break };
+        if run_xml[p..=te].ends_with("/>") {
+            i = te + 1;
+            continue;
+        }
+        let cs = te + 1;
+        let Some(ct) = find_from(run_xml, cs, "</w:t>") else { break };
+        out.push_str(&xml_unescape(&run_xml[cs..ct]));
+        i = ct + "</w:t>".len();
+    }
+    out
+}
+
+/// 像编号的文本：短、无空白、含数字（(1) / (1.2) / 1-1 / A.1 等）
+fn number_text_like(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.len() > 24 {
+        return false;
+    }
+    !t.chars().any(|c| c.is_whitespace()) && t.chars().any(|c| c.is_ascii_digit())
+}
+
+/// 判断段落相对该公式的版式（只看顶层；表格单元格内段落同样适用）
+fn para_formula_kind(xml: &str, ps: usize, pe: usize, h: &FormulaHit) -> ParaKind {
+    if h.run_start < ps || h.run_end > pe || pe <= ps {
+        return ParaKind::Mixed;
+    }
+    let block = &xml[ps..pe];
+    let bytes = block.as_bytes();
+    let Some(open_end) = tag_end(bytes, 1) else { return ParaKind::Mixed };
+    let mut i = open_end + 1;
+    if block[i..].starts_with("<w:pPr") {
+        let Some(te) = tag_end(bytes, i + 1) else { return ParaKind::Mixed };
+        if block[i..=te].ends_with("/>") {
+            i = te + 1;
+        } else {
+            match find_from(block, te + 1, "</w:pPr>") {
+                Some(e) => i = e + "</w:pPr>".len(),
+                None => return ParaKind::Mixed,
+            }
+        }
+    }
+    // 序列：0=tab run，1=公式 run，2=文本 run，3=其它内容
+    let mut seq: Vec<u8> = Vec::new();
+    let mut tail_text = String::new();
+    let mut guard = 0usize;
+    while i < block.len() && guard < 4000 {
+        guard += 1;
+        let Some(lt) = find_from(block, i, "<") else { break };
+        let Some(te) = tag_end(bytes, lt + 1) else { break };
+        let tag = &block[lt..=te];
+        let name = tag_name(tag).to_string();
+        let closing = tag.starts_with("</");
+        let self_close = tag.ends_with("/>");
+        if closing {
+            if name == "w:p" {
+                break;
+            }
+            i = te + 1;
+            continue;
+        }
+        if self_close {
+            // 书签 / proofErr / commentRange* 等不占内容
+            i = te + 1;
+            continue;
+        }
+        if name == "w:p" {
+            break;
+        }
+        if name != "w:r" {
+            let close = format!("</{}>", name);
+            match find_from(block, te + 1, &close) {
+                Some(e) => i = e + close.len(),
+                None => return ParaKind::Mixed,
+            }
+            seq.push(3);
+            continue;
+        }
+        let Some(rel) = find_from(block, te + 1, "</w:r>") else { return ParaKind::Mixed };
+        let run_end_rel = rel + "</w:r>".len();
+        let run_block = &block[lt..run_end_rel];
+        let run_abs_s = ps + lt;
+        let run_abs_e = ps + run_end_rel;
+        i = run_end_rel;
+        if run_abs_s == h.run_start && run_abs_e == h.run_end {
+            seq.push(1);
+            continue;
+        }
+        if run_block.contains("<w:drawing") || run_block.contains("<w:object") || run_block.contains("<w:pict") {
+            seq.push(3);
+            continue;
+        }
+        let txt = run_plain_text(run_block);
+        if run_block.contains("<w:br") {
+            seq.push(3);
+            continue;
+        }
+        if txt.trim().is_empty() {
+            if run_block.contains("<w:tab/>") || run_block.contains("<w:tab ") {
+                seq.push(0);
+            }
+            continue;
+        }
+        tail_text = txt.trim().to_string();
+        seq.push(2);
+    }
+    if seq.iter().any(|&x| x == 3) {
+        return ParaKind::Mixed;
+    }
+    if seq.iter().filter(|&&x| x == 1).count() != 1 {
+        return ParaKind::Mixed;
+    }
+    if seq.iter().all(|&x| x == 1 || x == 0) {
+        return ParaKind::PlainExclusive;
+    }
+    let compact: Vec<u8> = seq.iter().copied().filter(|&x| x != 0).collect();
+    if compact == vec![1, 2] && seq.contains(&0) && number_text_like(&tail_text) {
+        return ParaKind::NumberedLayout;
+    }
+    ParaKind::Mixed
+}
+
+/// 该公式所在段落是否已是我们生成的外置编号版式（批量重绘时图里不能再画 \tag，否则编号重复）
+fn hit_in_numbered_paragraph(xml: &str, h: &FormulaHit) -> bool {
+    enclosing_paragraph(xml, h.draw_start)
+        .map(|(ps, pe)| para_formula_kind(xml, ps, pe, h) == ParaKind::NumberedLayout)
+        .unwrap_or(false)
+}
+
+/// pPr 子元素顺序（CT_PPrBase 规定顺序；用于插入 tabs/ind/jc 后仍合法）
+fn ppr_rank(name: &str) -> u16 {
+    match name {
+        "w:pStyle" => 10,
+        "w:keepNext" => 20,
+        "w:keepLines" => 30,
+        "w:pageBreakBefore" => 40,
+        "w:framePr" => 50,
+        "w:widowControl" => 60,
+        "w:numPr" => 70,
+        "w:suppressLineNumbers" => 80,
+        "w:pBdr" => 90,
+        "w:shd" => 100,
+        "w:tabs" => 110,
+        "w:suppressAutoHyphens" => 120,
+        "w:kinsoku" => 130,
+        "w:wordWrap" => 140,
+        "w:overflowPunct" => 150,
+        "w:topLinePunct" => 160,
+        "w:autoSpaceDE" => 170,
+        "w:autoSpaceDN" => 180,
+        "w:bidi" => 190,
+        "w:adjustRightInd" => 200,
+        "w:snapToGrid" => 210,
+        "w:spacing" => 220,
+        "w:ind" => 230,
+        "w:contextualSpacing" => 240,
+        "w:mirrorIndents" => 250,
+        "w:suppressOverlap" => 260,
+        "w:jc" => 270,
+        "w:textDirection" => 280,
+        "w:textAlignment" => 290,
+        "w:textboxTightWrap" => 300,
+        "w:outlineLvl" => 310,
+        "w:divId" => 320,
+        "w:cnfStyle" => 330,
+        "w:rPr" => 340,
+        "w:sectPr" => 350,
+        "w:pPrChange" => 360,
+        _ => 335,
+    }
+}
+
+/// 原 pPr 内容 → 新 pPr：保留 pStyle 等，替换 tabs/ind/jc
+/// 制表位：居中 tab 在文本区一半（公式居中）、右对齐 tab 在文本区右缘（编号贴右边距）；
+/// 清零首行缩进/左右缩进并左对齐，保证 tab 位置按文本区计算。
+fn wrap_numbered_ppr(inner: &str, center: i64, right: i64) -> String {
+    let mut items: Vec<(u16, String)> = Vec::new();
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    while let Some(lt) = find_from(inner, i, "<") {
+        let Some(te) = tag_end(bytes, lt + 1) else { break };
+        let tag = &inner[lt..=te];
+        if tag.starts_with("</") {
+            i = te + 1;
+            continue;
+        }
+        let self_close = tag.ends_with("/>");
+        let name = tag_name(tag).to_string();
+        let end = if self_close {
+            te + 1
+        } else {
+            let close = format!("</{}>", name);
+            match find_from(inner, te + 1, &close) {
+                Some(p) => p + close.len(),
+                None => return inner.to_string(),
+            }
+        };
+        let elem = inner[lt..end].to_string();
+        i = end;
+        if matches!(name.as_str(), "w:tabs" | "w:ind" | "w:jc") {
+            continue;
+        }
+        items.push((ppr_rank(&name), elem));
+    }
+    items.push((
+        110,
+        format!(
+            "<w:tabs><w:tab w:val=\"center\" w:pos=\"{}\"/><w:tab w:val=\"right\" w:pos=\"{}\"/></w:tabs>",
+            center, right
+        ),
+    ));
+    items.push((
+        230,
+        "<w:ind w:left=\"0\" w:leftChars=\"0\" w:firstLine=\"0\" w:firstLineChars=\"0\"/>".to_string(),
+    ));
+    items.push((270, "<w:jc w:val=\"left\"/>".to_string()));
+    items.sort_by_key(|(r, _)| *r);
+    items.into_iter().map(|(_, e)| e).collect::<Vec<_>>().join("")
+}
+
+/// 把整段重排为：<tab> 公式图 <tab> 编号文本；pPr 设居中/右对齐制表位
+fn build_numbered_paragraph(
+    orig: &str,
+    formula_run: &str,
+    number_text: &str,
+    size: i64,
+    num_pos_half: i64,
+    center: i64,
+    right: i64,
+) -> String {
+    let bytes = orig.as_bytes();
+    let open_end = tag_end(bytes, 1).unwrap_or(0);
+    let open_tag = &orig[..=open_end];
+    let mut i = open_end + 1;
+    let mut ppr_inner = String::new();
+    if orig[i..].starts_with("<w:pPr") {
+        if let Some(te) = tag_end(bytes, i + 1) {
+            if orig[i..=te].ends_with("/>") {
+                i = te + 1;
+            } else {
+                let cs = te + 1;
+                if let Some(e) = find_from(orig, cs, "</w:pPr>") {
+                    ppr_inner = orig[cs..e].to_string();
+                    i = e + "</w:pPr>".len();
+                }
+            }
+        }
+    }
+    let _ = i;
+    let ppr = wrap_numbered_ppr(&ppr_inner, center, right);
+    let sz = size.clamp(5, 96);
+    let mut rpr = String::new();
+    if num_pos_half != 0 {
+        rpr.push_str(&format!("<w:position w:val=\"{}\"/>", num_pos_half));
+    }
+    rpr.push_str(&format!("<w:sz w:val=\"{}\"/><w:szCs w:val=\"{}\"/>", sz * 2, sz * 2));
+    format!(
+        "{open}<w:pPr>{ppr}</w:pPr><w:r><w:tab/></w:r>{formula}<w:r><w:tab/></w:r>\
+<w:r><w:rPr>{rpr}</w:rPr><w:t xml:space=\"preserve\">{num}</w:t></w:r></w:p>",
+        open = open_tag,
+        ppr = ppr,
+        formula = formula_run,
+        rpr = rpr,
+        num = xml_escape_text(number_text)
+    )
+}
+
+/// 编号文本相对基线的垂直微调（半磅）：让编号的视觉中心大致对准公式几何中心
+fn number_position_half_pt(r: &Rendered, size: f32) -> i64 {
+    let ascent = r.height_pt - r.below_pt;
+    let mid = (ascent - r.below_pt) / 2.0;
+    let text_mid = 0.30 * size;
+    let half = ((mid - text_mid) * 2.0).round() as i64;
+    if half.abs() <= 1 {
+        0
+    } else {
+        half.clamp(-30, 80)
+    }
+}
+
+struct NumPlan {
+    alt_latex: String,
+    r: Rendered,
+    para: Option<(usize, usize)>,
+    number_text: String,
+    num_pos_half: i64,
+}
+
 fn cmd_number(a: &Args) -> Result<Value, String> {
     let docx_in = a.need("docx")?;
     let (in_place, out) = require_out_or_inplace(a)?;
@@ -2773,16 +3151,21 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
     };
     let force = a.has("force");
     let update_refs = a.has("update-refs");
+    let inline_tag = a.has("inline-tag");
     let input = Path::new(docx_in);
     let mut ctx = Ctx::load(input)?;
     let hits = scan_formulas(&ctx.doc_xml);
     let headings = scan_headings(&ctx.doc_xml);
-    let mut plan: Vec<Option<(String, Rendered)>> = (0..hits.len()).map(|_| None).collect();
+    let (_text_w, center, right) = doc_text_tabs(&ctx.doc_xml);
+    let mut plan: Vec<Option<NumPlan>> = (0..hits.len()).map(|_| None).collect();
     let mut refmap: BTreeMap<String, String> = BTreeMap::new();
     let mut numbers: Vec<Value> = Vec::new();
     let mut skipped: Vec<Value> = Vec::new();
     let mut numbered = 0usize;
     let mut kept = 0usize;
+    let mut aligned = 0usize;
+    let mut inline_tagged = 0usize;
+    let mut inline_fallback = 0usize;
     let mut seq: i64 = start - 1;
     let mut group_k: i64 = 0;
     let mut cur_chap: Option<i64> = None;
@@ -2791,7 +3174,8 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
         if !h.display {
             continue;
         }
-        let para_start = enclosing_paragraph(&ctx.doc_xml, h.draw_start).map(|(s, _)| s).unwrap_or(0);
+        let para_span = enclosing_paragraph(&ctx.doc_xml, h.draw_start);
+        let para_start = para_span.map(|(s, _)| s).unwrap_or(0);
         for (ps, level, num) in &headings {
             if *ps < para_start {
                 if *level == 1 {
@@ -2818,38 +3202,97 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
             },
             _ => format!("{seq}"),
         };
-        let (base, old_tag) = split_top_tag(&h.latex);
-        let (num_ref, need_render) = match &old_tag {
-            Some(t) if !force => (norm_ref_num(t), false),
-            _ => (auto_num.clone(), true),
+        let (base, old_tag) = split_top_tag_ex(&h.latex);
+        let (num_ref, need_render, tag_text, tag_star) = match &old_tag {
+            Some((t, star)) if !force => (norm_ref_num(t), false, t.clone(), *star),
+            _ => (auto_num.clone(), true, auto_num.clone(), false),
         };
         for lbl in find_labels(&base) {
             refmap.insert(lbl, num_ref.clone());
         }
-        if need_render {
-            let new_latex = format!("{}\\tag{{{}}}", base.trim_end(), auto_num);
-            match render_formula(&new_latex, h.size.clamp(5, 96) as f32, h.display) {
+        let size = h.size.clamp(5, 96);
+        let kind = para_span
+            .map(|(ps, pe)| para_formula_kind(&ctx.doc_xml, ps, pe, h))
+            .unwrap_or(ParaKind::Mixed);
+        let can_align = !inline_tag && matches!(kind, ParaKind::PlainExclusive | ParaKind::NumberedLayout);
+        // 编号显示文本：\tag{1} → (1)，\tag*{A} → A（星号版不加圆括号）
+        let num_text = if tag_star {
+            tag_text.clone()
+        } else {
+            format!("({})", tag_text)
+        };
+        // 图内编号版 LaTeX（alt 元数据始终保留 \tag，便于再编辑与 refs）
+        let tagged_latex = if need_render {
+            format!("{}\\tag{{{}}}", base.trim_end(), auto_num)
+        } else {
+            h.latex.clone()
+        };
+        let mut layout = "unchanged";
+        if need_render || can_align {
+            // 外置编号：图片只画公式本体（去掉顶层 \tag），编号作为段落文本用制表位右对齐
+            let render_latex = if can_align {
+                base.trim_end().to_string()
+            } else {
+                tagged_latex.clone()
+            };
+            match render_formula(&render_latex, size as f32, h.display) {
                 Ok(r) => {
-                    plan[i] = Some((new_latex, r));
-                    numbered += 1;
+                    let num_pos_half = number_position_half_pt(&r, size as f32);
+                    if can_align {
+                        aligned += 1;
+                        layout = "aligned";
+                    } else if inline_tag {
+                        inline_tagged += 1;
+                        layout = "inlineTag";
+                    } else {
+                        inline_fallback += 1;
+                        layout = "inlineFallback";
+                    }
+                    if need_render {
+                        numbered += 1;
+                    } else {
+                        kept += 1;
+                    }
+                    plan[i] = Some(NumPlan {
+                        alt_latex: tagged_latex,
+                        r,
+                        para: if can_align { para_span } else { None },
+                        number_text: num_text,
+                        num_pos_half,
+                    });
                 }
                 Err(e) => skipped.push(json!({"index": i, "latex": h.latex, "error": e})),
             }
         } else {
             kept += 1;
         }
-        numbers.push(json!({"index": i, "number": auto_num, "displayNumber": num_ref}));
+        numbers.push(json!({"index": i, "number": auto_num, "displayNumber": num_ref, "layout": layout}));
     }
     if !dry_run {
         for i in (0..hits.len()).rev() {
-            let Some((new_latex, r)) = plan[i].take() else { continue };
+            let Some(p) = plan[i].take() else { continue };
             let h = &hits[i];
-            let (rid, _m) = ctx.alloc_image(&r.png);
+            let size = h.size.clamp(5, 96);
+            let (rid, _m) = ctx.alloc_image(&p.r.png);
             let id = ctx.next_docpr();
-            let alt = encode_alt(&new_latex, h.size.clamp(5, 96), h.display);
-            let new_run = build_run_xml(&rid, id, &r, &alt);
+            let alt = encode_alt(&p.alt_latex, size, h.display);
+            let new_run = build_run_xml(&rid, id, &p.r, &alt);
             let old_rid = h.rid.clone().unwrap_or_default();
-            ctx.doc_xml.replace_range(h.run_start..h.run_end, &new_run);
+            if let Some((ps, pe)) = p.para {
+                let orig = ctx.doc_xml[ps..pe].to_string();
+                let para_xml = build_numbered_paragraph(
+                    &orig,
+                    &new_run,
+                    &p.number_text,
+                    size,
+                    p.num_pos_half,
+                    center,
+                    right,
+                );
+                ctx.doc_xml.replace_range(ps..pe, &para_xml);
+            } else {
+                ctx.doc_xml.replace_range(h.run_start..h.run_end, &new_run);
+            }
             ctx.release_rid_if_unused(&old_rid);
         }
     }
@@ -2875,8 +3318,12 @@ fn cmd_number(a: &Args) -> Result<Value, String> {
         "sep": sep,
         "start": start,
         "force": force,
+        "inlineTag": inline_tag,
         "number": numbered,
         "kept": kept,
+        "aligned": aligned,
+        "inlineTagCount": inline_tagged,
+        "inlineFallback": inline_fallback,
         "skippedCount": skipped.len(),
         "skipped": skipped,
         "refsUpdated": refs_updated,
@@ -3547,5 +3994,115 @@ mod tests {
         // 普通段落不算标题
         let plain = r#"<w:p><w:r><w:t>第1章 不是标题</w:t></w:r></w:p>"#;
         assert!(scan_headings(plain).is_empty());
+    }
+
+    #[test]
+    fn split_top_tag_ex_reports_star() {
+        let (b, t) = split_top_tag_ex("x \\tag*{A}");
+        assert_eq!(b, "x");
+        assert_eq!(t, Some(("A".to_string(), true)));
+        let (b2, t2) = split_top_tag_ex("x \\tag{1.2}");
+        assert_eq!(b2, "x");
+        assert_eq!(t2, Some(("1.2".to_string(), false)));
+        let (_, t3) = split_top_tag_ex("x");
+        assert!(t3.is_none());
+    }
+
+    #[test]
+    fn doc_text_tabs_from_sectpr() {
+        let xml = r#"<w:document><w:body><w:p><w:r><w:t>x</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
+        assert_eq!(doc_text_tabs(xml), (9360, 4680, 9360));
+        // 缺省：A4 + 1800 边距
+        assert_eq!(doc_text_tabs("<w:body></w:body>"), (8306, 4153, 8306));
+        // gutter 扣减
+        let xml2 = r#"<w:sectPr><w:pgSz w:w="11906"/><w:pgMar w:left="1800" w:right="1800" w:gutter="200"/></w:sectPr>"#;
+        assert_eq!(doc_text_tabs(xml2), (8106, 4053, 8106));
+    }
+
+    #[test]
+    fn build_numbered_paragraph_has_tabs_and_number() {
+        let orig = r#"<w:p w14:paraId="1"><w:pPr><w:pStyle w:val="a5"/><w:jc w:val="center"/><w:rPr><w:rFonts w:eastAsia="宋体"/></w:rPr></w:pPr><w:r><w:rPr><w:position w:val="-6"/></w:rPr><w:drawing/></w:r></w:p>"#;
+        let run = r#"<w:r><w:rPr><w:position w:val="-6"/></w:rPr><w:drawing/></w:r>"#;
+        let out = build_numbered_paragraph(orig, run, "(1.2)", 12, 5, 4680, 9360);
+        assert!(out.contains(r#"<w:tabs><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9360"/></w:tabs>"#), "{out}");
+        assert!(out.contains(r#"<w:ind w:left="0" w:leftChars="0" w:firstLine="0" w:firstLineChars="0"/>"#));
+        assert!(out.contains(r#"<w:jc w:val="left"/>"#));
+        assert!(out.contains(r#"<w:pStyle w:val="a5"/>"#), "应保留 pStyle");
+        assert!(!out.contains(r#"<w:jc w:val="center"/>"#), "居中应被替换为左对齐");
+        // pPr 子元素顺序：pStyle < tabs < ind < jc < rPr
+        let ps = out.find("w:pStyle").unwrap();
+        let tb = out.find("<w:tabs>").unwrap();
+        let ind = out.find("<w:ind ").unwrap();
+        let jc = out.find("<w:jc").unwrap();
+        let rpr = out.find("<w:rPr>").unwrap();
+        assert!(ps < tb && tb < ind && ind < jc && jc < rpr, "pPr 顺序: {out}");
+        // run 顺序：tab → 公式 → tab → 编号文本
+        let t1 = out.find("<w:r><w:tab/></w:r>").unwrap();
+        let f = out.find("<w:drawing/>").unwrap();
+        let t2 = out.rfind("<w:r><w:tab/></w:r>").unwrap();
+        let num = out.find(r#"<w:t xml:space="preserve">(1.2)</w:t>"#).unwrap();
+        assert!(t1 < f && f < t2 && t2 < num, "run 顺序: {out}");
+        // 编号 run：垂直微调 + 字号（半磅）
+        assert!(out.contains(r#"<w:position w:val="5"/><w:sz w:val="24"/><w:szCs w:val="24"/>"#), "{out}");
+        // 零位置不写 position；编号文本做 XML 转义
+        let out2 = build_numbered_paragraph(orig, run, "A&B", 10, 0, 4000, 8000);
+        assert!(!out2.contains("<w:position w:val=\"0\"/>"));
+        assert!(out2.contains("A&amp;B"));
+        assert!(out2.contains(r#"<w:sz w:val="20"/>"#));
+        // 起始段落无 pPr 也能生成
+        let bare = r#"<w:p><w:r><w:drawing/></w:r></w:p>"#;
+        let out3 = build_numbered_paragraph(bare, run, "(3)", 12, 0, 4680, 9360);
+        assert!(out3.contains("<w:tabs>") && out3.contains(r#"<w:t xml:space="preserve">(3)</w:t>"#), "{out3}");
+    }
+
+    #[test]
+    fn para_formula_kind_detects_plain_numbered_mixed() {
+        const RUN: &str = "<w:r><w:drawing/></w:r>";
+        let mk = |pos: usize| FormulaHit {
+            draw_start: pos + 5,
+            draw_end: pos + 16,
+            run_start: pos,
+            run_end: pos + RUN.len(),
+            latex: String::new(),
+            size: 12,
+            display: true,
+            pos_half_pt: None,
+            rid: None,
+        };
+        // 1) 只含公式（带 pStyle 与基线 position）
+        let xml = r#"<w:body><w:p><w:pPr><w:pStyle w:val="a"/></w:pPr><w:r><w:drawing/></w:r></w:p><w:p><w:r><w:t>正文</w:t></w:r><w:r><w:drawing/></w:r></w:p><w:sectPr/></w:body>"#;
+        let rs = xml.find(RUN).unwrap();
+        let ps = xml.find("<w:p>").unwrap();
+        let pe = xml.find("</w:p>").unwrap() + "</w:p>".len();
+        assert_eq!(para_formula_kind(xml, ps, pe, &mk(rs)), ParaKind::PlainExclusive);
+        // 2) 段内有正文 → Mixed
+        let rs2 = xml.rfind(RUN).unwrap();
+        let ps2 = xml[pe..].find("<w:p>").unwrap() + pe;
+        let pe2 = xml.rfind("</w:p>").unwrap() + "</w:p>".len();
+        assert_eq!(para_formula_kind(xml, ps2, pe2, &mk(rs2)), ParaKind::Mixed);
+        // 3) 已是外置编号版式 → NumberedLayout（可重复编号重排）
+        let nump = r#"<w:body><w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9360"/></w:tabs><w:ind w:left="0"/></w:pPr><w:r><w:tab/></w:r><w:r><w:drawing/></w:r><w:r><w:tab/></w:r><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t xml:space="preserve">(1.2)</w:t></w:r></w:p><w:sectPr/></w:body>"#;
+        let rs3 = nump.find(RUN).unwrap();
+        let ps3 = nump.find("<w:p>").unwrap();
+        let pe3 = nump.find("</w:p>").unwrap() + "</w:p>".len();
+        assert_eq!(para_formula_kind(nump, ps3, pe3, &mk(rs3)), ParaKind::NumberedLayout);
+        // 4) 编号文本不像编号（后面跟着正文词）→ Mixed
+        let wordp = nump.replace("(1.2)", "the value");
+        let rs4 = wordp.find(RUN).unwrap();
+        assert_eq!(para_formula_kind(&wordp, ps3, pe3, &mk(rs4)), ParaKind::Mixed);
+        // 5) 段落里有两个公式 → Mixed（不整段重排）
+        let two = r#"<w:p><w:r><w:drawing/></w:r><w:r><w:drawing/></w:r></w:p>"#;
+        let r_a = two.find(RUN).unwrap();
+        assert_eq!(para_formula_kind(two, 0, two.len(), &mk(r_a)), ParaKind::Mixed);
+    }
+
+    #[test]
+    fn number_position_half_pt_centers_on_formula() {
+        let r = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 30.0, below_pt: 8.0, pos_half_pt: 0 };
+        // 公式中点 (30-8-8)/2 = 7pt 在基线上；12pt 文本中心 3.6pt → 上移 3.4pt ≈ 7 半磅
+        assert_eq!(number_position_half_pt(&r, 12.0), 7);
+        let flat = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 14.0, below_pt: 3.0, pos_half_pt: 0 };
+        // 小公式：(14-6)/2=4pt，中点 3.6pt → 0.4pt → 1 半磅以内取 0
+        assert_eq!(number_position_half_pt(&flat, 12.0), 0);
     }
 }

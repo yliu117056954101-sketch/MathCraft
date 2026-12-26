@@ -452,10 +452,180 @@
       } catch (e) {}
     }
 
+    /** 页面文本区宽度（points）= 页宽 - 左右边距；取不到返回 0 */
+    _textWidth(doc) {
+      try {
+        let pg = null;
+        try { pg = doc.PageSetup; } catch (e) {}
+        if (!pg || !(Number(pg.PageWidth) > 0)) {
+          try { pg = doc.Sections.Item(1).PageSetup; } catch (e) {}
+        }
+        const pw = Number(pg && pg.PageWidth), lm = Number(pg && pg.LeftMargin), rm = Number(pg && pg.RightMargin);
+        if (isFinite(pw) && isFinite(lm) && isFinite(rm) && pw - lm - rm > 72) return pw - lm - rm;
+      } catch (e) {}
+      return 0;
+    }
+
+    /** 段落是否已设「居中 tab(≈文本区中点) + 右对齐 tab(≈文本区右缘)」的外置编号版式 */
+    _hasNumberTabs(para, textW) {
+      try {
+        const pf = para.Format || para.ParagraphFormat;
+        const ts = pf && pf.TabStops;
+        const cnt = Number(ts && ts.Count) || 0;
+        let hasC = false, hasR = false;
+        for (let i = 1; i <= Math.min(cnt, 8); i++) {
+          const t = ts.Item(i);
+          const pos = Number(t.Position), al = Number(t.Alignment);
+          if (!isFinite(pos)) continue;
+          if (al === 1 && Math.abs(pos - textW / 2) <= 2.5) hasC = true;
+          if (al === 2 && Math.abs(pos - textW) <= 2.5) hasR = true;
+        }
+        return hasC && hasR;
+      } catch (e) { return false; }
+    }
+
+    /** 当前选区所在段落 */
+    _paraOfSelection(doc) {
+      try {
+        const sel = this._activeSelection(doc);
+        const ps = sel && sel.Paragraphs;
+        if (ps && Number(ps.Count) >= 1) return ps.Item(1);
+      } catch (e) {}
+      return null;
+    }
+
+    /** 当前选区所在段落是否外置编号版式 */
+    async _canKeepNumberLayout() {
+      const doc = this._activeDoc();
+      if (!doc) return false;
+      const tw = this._textWidth(doc);
+      if (!tw) return false;
+      const para = this._paraOfSelection(doc);
+      return !!(para && this._hasNumberTabs(para, tw));
+    }
+
+    /** 行间 + \tag 外置编号：空段落 → 设制表位、tab、插图、tab、编号文本（公式居中、编号右对齐页边距）。
+     *  段落非空 / 宿主缺能力时返回 { fallbackInline: true }，由上层退回图内编号。 */
+    async _insertNumbered(f) {
+      const doc = this._activeDoc();
+      if (!doc) return { fallbackInline: true };
+      let sel = null;
+      try { sel = this._activeSelection(doc); } catch (e) { sel = null; }
+      if (!sel || !sel.Range) return { fallbackInline: true };
+      const para = this._paraOfSelection(doc);
+      if (!para) return { fallbackInline: true };
+      // 只在空段落（或无正文的段落）里整行排版，避免改写用户正文
+      let ptext = "";
+      try { ptext = String(para.Range.Text || ""); } catch (e) { return { fallbackInline: true }; }
+      if (ptext.replace(/[\r\n\f\v\u000b\u000c\x07]/g, "").trim() !== "") return { fallbackInline: true };
+      const textW = this._textWidth(doc);
+      if (!textW) return { fallbackInline: true };
+      let pf = null;
+      try { pf = para.Format || para.ParagraphFormat; } catch (e) {}
+      let ts = null;
+      try { ts = pf && pf.TabStops; } catch (e) {}
+      if (!ts || typeof ts.Add !== "function") return { fallbackInline: true };
+      if (typeof sel.TypeText !== "function") return { fallbackInline: true };
+      const su = this._screenOff();
+      try {
+        try { pf.Alignment = 0; } catch (e) {}
+        try { if (typeof ts.ClearAll === "function") await ts.ClearAll(); } catch (e) {}
+        try {
+          await ts.Add(textW / 2, 1); // wdAlignTabCenter
+          await ts.Add(textW, 2);     // wdAlignTabRight
+        } catch (e) {
+          return { fallbackInline: true };
+        }
+        // 行首 tab → 公式图
+        await sel.TypeText("\t");
+        let sh = null;
+        try {
+          sh = await this._addPicture(f);
+        } catch (e) {
+          try { if (typeof sel.TypeBackspace === "function") await sel.TypeBackspace(); } catch (e2) {}
+          return { fallbackInline: true, message: e && e.message ? e.message : String(e) };
+        }
+        // 图后 tab + 编号文本
+        let placed = false;
+        try {
+          await sh.Select();
+          const sel2 = this._activeSelection(doc);
+          if (sel2 && typeof sel2.Collapse === "function" && typeof sel2.TypeText === "function") {
+            await sel2.Collapse(0); // wdCollapseEnd：光标到图后
+            const start = Number(sel2.Start);
+            try { sel2.Font.Size = f.fontSize; } catch (e) {}
+            const numText = String(f.numberTag.text || "");
+            await sel2.TypeText("\t" + numText);
+            placed = true;
+            // 编号垂直居中：目标上移量 = 公式几何中点 − 编号文本视觉中点（约 0.30em）
+            try {
+              const hgt = Number(f.heightPt) || 0, below = Number(f.belowBaselinePt) || 0;
+              const shift = Math.round(((hgt / 2 - below) - 0.30 * (Number(f.fontSize) || 12)) * 2) / 2;
+              if (isFinite(shift) && Math.abs(shift) >= 1.5 && isFinite(start) && start >= 0 && numText) {
+                const t0 = start + 1; // 跳过 \t
+                const rt = doc.Range(t0, t0 + numText.length);
+                const probe = doc.Range(start, start + 1);
+                rt.Font.Position = shift;
+                const back = Number(rt.Font.Position);
+                const pv = Number(probe.Font.Position);
+                if (!(back === shift && (isFinite(pv) ? pv === 0 : true))) throw new Error("position spread");
+              }
+            } catch (e) {
+              try { doc.Content.Font.Position = 0; } catch (e2) {}
+              console.warn("MathCraft: 编号垂直居中未生效，已回滚字符位置", e);
+            }
+          }
+        } catch (e) { placed = false; }
+        try { await sh.Select(); } catch (e) {}
+        this.editingShape = sh;
+        if (!placed) return { ok: true, id: "wps-selection", warning: "已插入公式，编号文字未写入，请在公式后手动补编号" };
+        return { ok: true, id: "wps-selection" };
+      } finally {
+        this._screenRestore(su);
+      }
+    }
+
+    /** 换图后同步图后的「\t编号」文本（同编号则不动） */
+    async _syncTrailingNumber(sh, text) {
+      const doc = this._activeDoc();
+      if (!doc || !sh) return false;
+      let sel = null, para = null;
+      try {
+        sel = this._activeSelection(doc);
+        const ps = sel && sel.Paragraphs;
+        para = ps && Number(ps.Count) >= 1 ? ps.Item(1) : null;
+      } catch (e) { para = null; }
+      if (!sel || !para) return false;
+      let sEnd = -1, pEnd = -1;
+      try { sEnd = Number(sel.Range.End); } catch (e) {}
+      try { pEnd = Number(para.Range.End); } catch (e) {}
+      if (!(sEnd >= 0 && pEnd > sEnd)) return false;
+      try {
+        const tail = doc.Range(sEnd, pEnd - 1); // 不含段落标记
+        const cur = String(tail.Text || "");
+        const want = "\t" + text;
+        if (cur === want) return true;
+        if (cur.charAt(0) === "\t") {
+          tail.Text = want;
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    }
+
     async insertFormula(f) {
       try {
         if (!this.app) return { ok: false, message: "未连接 WPS（window.Application 不可用）" };
         if (!this._activeDoc()) return { ok: false, message: "当前没有活动的 WPS 文档，请先激活要写入的文档再点「确定」" };
+        // 行间 + \tag：优先外置编号（段落制表位右对齐）；不可用时交回上层退回图内编号
+        if (f && f.numberTag) {
+          const r = await this._insertNumbered(f);
+          if (r && r.ok) return r;
+          if (r && r.fallbackInline) {
+            return { ok: false, fallbackInline: true, message: r.message || "" };
+          }
+          return { ok: false, message: (r && r.message) || "写入编号公式失败" };
+        }
         const su = this._screenOff();
         try {
           const sh = await this._addPicture(f);
@@ -475,6 +645,13 @@
 
     async replaceFormula(id, f) {
       if (!this._activeDoc()) return { ok: false, message: "当前没有活动的 WPS 文档，请先激活要写入的文档再点「确定」" };
+      // 外置编号公式：仅当旧公式所在段落已是「制表位 + 编号文本」整行版式时才原地换图；
+      // 否则（旧式图内编号/普通段落）交回上层退回图内编号，避免出现无编号图或破坏段落
+      if (f && f.numberTag) {
+        if (!(await this._canKeepNumberLayout())) {
+          return { ok: false, fallbackInline: true, message: "当前公式段落不是外置编号版式" };
+        }
+      }
       const su = this._screenOff();
       try {
         let old = this.editingShape;
@@ -517,6 +694,10 @@
         try {
           if (this.editingShape && this.editingShape.Select) await this.editingShape.Select();
         } catch (e) {}
+        // 外置编号：同步图后的「\t编号」文本（编号改了才更新）
+        if (f && f.numberTag) {
+          try { await this._syncTrailingNumber(this.editingShape, String(f.numberTag.text || "")); } catch (e) {}
+        }
         return { ok: true, id: "wps-selection" };
       } catch (e) {
         return { ok: false, message: "WPS 替换公式失败：" + (e && e.message ? e.message : e) };

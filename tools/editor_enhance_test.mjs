@@ -110,6 +110,52 @@ const e7 = await page.evaluate(() => ({
 if (!e7.hidden || e7.focused !== 'src') fail('Escape 关闭补全处理不对: ' + JSON.stringify(e7));
 console.log('7) Escape 关闭补全列表、输入框保持焦点');
 
+// 8) 行间 + \tag：外置编号 numberTag（latex 元数据仍保留完整 \tag）；行内保持图内编号
+const resetMock = () => page.evaluate(() => { const s = window.__formulaEditor; if (s.mock) s.mock.items.length = 0; s.editingId = null; });
+const lastItem = () => page.evaluate(() => { const a = window.__formulaEditor.mock.items; return a.length ? { latex: a[a.length - 1].latex, display: a[a.length - 1].display, numberTag: a[a.length - 1].numberTag } : null; });
+
+// 8a) 行内 + \tag：不拆分（仍画在图内）
+await resetMock();
+await page.click('#btnInline');
+await page.waitForTimeout(120);
+await setSrc('x=a+b \\tag{1}');
+await page.click('#btnOk');
+await page.waitForTimeout(450);
+const itA = await lastItem();
+if (!itA || itA.display !== false || itA.numberTag || itA.latex !== 'x=a+b \\tag{1}') fail('行内 + tag 不应外置编号: ' + JSON.stringify(itA));
+console.log('8a) 行内 + \\tag：numberTag=null，保持图内编号');
+
+// 8b) 行间 + \tag{1}：numberTag.text = "(1)"
+await resetMock();
+await page.click('#btnDisplay');
+await page.waitForTimeout(160);
+await setSrc('x=a+b \\tag{1}');
+await page.click('#btnOk');
+await page.waitForTimeout(500);
+const itB = await lastItem();
+if (!itB || itB.display !== true || !itB.numberTag || itB.numberTag.text !== '(1)' || itB.numberTag.raw !== '1' || itB.numberTag.star || itB.latex !== 'x=a+b \\tag{1}') {
+  fail('行间外置编号 numberTag 不对: ' + JSON.stringify(itB));
+}
+console.log('8b) 行间 + \\tag{1}：numberTag=(1)，latex 保留 \\tag{1}');
+
+// 8c) \tag*{A}：无圆括号
+await resetMock();
+await setSrc('y=c+d \\tag*{A}');
+await page.click('#btnOk');
+await page.waitForTimeout(450);
+const itC = await lastItem();
+if (!itC || !itC.numberTag || itC.numberTag.text !== 'A' || !itC.numberTag.star) fail('\\tag* 处理不对: ' + JSON.stringify(itC));
+console.log('8c) 行间 + \\tag*{A}：numberTag.text=A（不加括号）');
+
+// 8d) 花括号内的 \tag 不算顶层编号
+await resetMock();
+await setSrc('\\frac{\\tag{1}}{2}');
+await page.click('#btnOk');
+await page.waitForTimeout(450);
+const itD = await lastItem();
+if (!itD || itD.numberTag) fail('内部 \\tag 不应外置: ' + JSON.stringify(itD));
+console.log('8d) 花括号内 \\tag 不外置（numberTag=null）');
+
 console.log('pageerrors:', JSON.stringify(errors));
 if (errors.length) fail('页面报错: ' + errors.join('; '));
 console.log('EDITOR ENHANCE TEST PASSED');
