@@ -35,6 +35,16 @@ const setFormats = async (num, ref, kind) => {
   await page.click('#btnSettingsSave');
   await page.waitForTimeout(280);
 };
+const setAuto = async (autoNumber, autoRefs) => {
+  await page.click('#btnSettings');
+  await page.waitForTimeout(120);
+  const cn = await page.isChecked('#setAutoNumber');
+  const cr = await page.isChecked('#setAutoRefs');
+  if (cn !== autoNumber) await page.click('#setAutoNumber');
+  if (cr !== autoRefs) await page.click('#setAutoRefs');
+  await page.click('#btnSettingsSave');
+  await page.waitForTimeout(280);
+};
 
 // 1) 语法高亮：命令 / 花括号 / 上下标 / 数字
 await setSrc('\\frac{a_1}{b^2} % note');
@@ -393,8 +403,12 @@ let st12 = await page.evaluate(() => ({
   hasInsert: !!document.getElementById('btnInsertRef'),
   pvNum: document.getElementById('setPvNum').textContent,
   pvRef: document.getElementById('setPvRef').textContent,
+  settingsInTopbar: !!document.getElementById('btnSettings').closest('.topbar'),
+  settingsInNumRow: !!(document.getElementById('numRow') && document.getElementById('numRow').contains(document.getElementById('btnSettings'))),
+  autoNum: document.getElementById('setAutoNumber').checked,
+  autoRefsOn: document.getElementById('setAutoRefs').checked,
 }));
-if (st12.hidden || !st12.numEn || st12.numZh || !st12.refEn || st12.refZh || !st12.kindEq || st12.kindNum || st12.hasOldBtn || !st12.hasInsert || st12.pvNum !== '(1)' || st12.pvRef !== '(1)') {
+if (st12.hidden || !st12.numEn || st12.numZh || !st12.refEn || st12.refZh || !st12.kindEq || st12.kindNum || st12.hasOldBtn || !st12.hasInsert || st12.pvNum !== '(1)' || st12.pvRef !== '(1)' || !st12.settingsInTopbar || st12.settingsInNumRow || !st12.autoNum || !st12.autoRefsOn) {
   fail('设置界面初始状态不对: ' + JSON.stringify(st12));
 }
 await page.click('#setNumZh');
@@ -462,8 +476,10 @@ const st12e = await page.evaluate(() => ({
   numEn: document.getElementById('setNumEn').classList.contains('active'),
   refEn: document.getElementById('setRefEn').classList.contains('active'),
   kindEq: document.getElementById('setRefKindEq').classList.contains('active'),
+  autoNum: document.getElementById('setAutoNumber').checked,
+  autoRefsOn: document.getElementById('setAutoRefs').checked,
 }));
-if (st12e.pvNum !== '(1)' || st12e.pvRef !== '(1)' || !st12e.numEn || !st12e.refEn || !st12e.kindEq) fail('恢复默认预览不对: ' + JSON.stringify(st12e));
+if (st12e.pvNum !== '(1)' || st12e.pvRef !== '(1)' || !st12e.numEn || !st12e.refEn || !st12e.kindEq || !st12e.autoNum || !st12e.autoRefsOn) fail('恢复默认预览不对: ' + JSON.stringify(st12e));
 await page.click('#btnSettingsSave');
 await page.waitForTimeout(300);
 const st12f = await page.evaluate(() => ({ num: window.__formulaEditor.numBracket, ref: window.__formulaEditor.refBracket, ns: localStorage.getItem('mathcraft.numberBracket'), rs: localStorage.getItem('mathcraft.refBracket') }));
@@ -512,6 +528,82 @@ await page.evaluate(() => {
   localStorage.setItem('mathcraft.refBracket', 'en');
 });
 console.log('12d) 旧存储迁移：仅有 numberBracket=zh 时引用跟随为 zh；已恢复默认');
+
+// 13) 自动更新开关（1.7.4）：设置里可关自动更新编号/引用；关闭只影响自动动作，手动按钮仍可用
+await setFormats('en', 'en', 'eq');
+await resetMock();
+await page.evaluate(() => { window.__formulaEditor.mock.items.length = 0; window.__formulaEditor.mock.refs.length = 0; });
+await setAuto(true, true);
+await newFormula('E=mc^2 \\tag{energy}');
+await page.click('#btnOk');
+await page.waitForTimeout(650);
+await newFormula('F=ma \\tag{force}');
+await page.click('#btnOk');
+await page.waitForTimeout(650);
+await pickRefName('energy');
+await page.click('#btnInsertRef');
+await page.waitForTimeout(350);
+let items13 = await getMockItems();
+let refs13 = await getMockRefs();
+if (JSON.stringify(items13.map((x) => x.numberText)) !== JSON.stringify(['(1)', '(2)']) || refs13.length !== 1 || refs13[0].text !== '(1)') {
+  fail('13 准备状态不对: ' + JSON.stringify(items13) + ' ' + JSON.stringify(refs13));
+}
+// 13a 自动更新编号关闭：改坏 force 的编号为 (99)，插入新命名 work → 只给 work 取号 (3)，force 保持 (99) 并提示
+await setAuto(false, true);
+await page.evaluate(() => { window.__formulaEditor.mock.items[1].numberText = '(99)'; });
+await newFormula('W=Fs \\tag{work}');
+await page.click('#btnOk');
+await page.waitForTimeout(650);
+items13 = await getMockItems();
+const txt13a = items13.map((x) => x.numberText);
+const err13a = await page.evaluate(() => document.getElementById('editorError').textContent);
+if (JSON.stringify(txt13a) !== JSON.stringify(['(1)', '(99)', '(3)'])) fail('自动更新编号关闭时不应改旧编号: ' + JSON.stringify(txt13a));
+if (!err13a.includes('自动更新编号已关闭') || !err13a.includes('另有 1 个编号未调整')) fail('自动更新编号关闭提示不对: ' + JSON.stringify(err13a));
+console.log('13a) 自动更新编号关闭：新公式 work 取号 (3)，旧 force 的 (99) 保持不动并提示另有 1 个未调整');
+
+// 13b 自动更新引用关闭：交换前两个公式（编号将强制重排），点重排编号应用 → 引用不自动刷新；手动刷新引用才更新
+await setAuto(false, false);
+await page.evaluate(() => {
+  const a = window.__formulaEditor.mock.items;
+  const t = a[0]; a[0] = a[1]; a[1] = t;
+});
+await page.click('#btnRenumber');
+await page.waitForTimeout(350);
+const cf13 = await page.evaluate(() => ({ hidden: document.getElementById('renumConfirm').hidden, text: document.getElementById('renumText').textContent }));
+if (cf13.hidden || !cf13.text.includes('将更新 2 / 3 个编号') || !cf13.text.includes('(99) → (1)') || !cf13.text.includes('(1) → (2)')) {
+  fail('13b 重排确认条不对: ' + JSON.stringify(cf13));
+}
+await page.click('#btnRenumApply');
+await page.waitForTimeout(550);
+items13 = await getMockItems();
+refs13 = await getMockRefs();
+const err13b = await page.evaluate(() => document.getElementById('editorError').textContent);
+if (JSON.stringify(items13.map((x) => x.numberText)) !== JSON.stringify(['(1)', '(2)', '(3)'])) fail('13b 重排编号结果不对: ' + JSON.stringify(items13));
+if (refs13[0].text !== '(1)') fail('自动更新引用关闭时不应自动刷新引用（应保持旧的 (1)）: ' + JSON.stringify(refs13));
+if (!err13b.includes('自动更新引用已关闭')) fail('13b 关闭自动引用提示不对: ' + JSON.stringify(err13b));
+// 手动刷新引用仍可用：先预览 (1) → (2)，应用后更新
+await page.click('#btnRefreshRefs');
+await page.waitForTimeout(350);
+const cf13b = await page.evaluate(() => ({ hidden: document.getElementById('renumConfirm').hidden, text: document.getElementById('renumText').textContent }));
+if (cf13b.hidden || !cf13b.text.includes('(1) → (2)') || !cf13b.text.includes('将更新 1 / 1 处引用')) fail('13b 手动刷新引用确认条不对: ' + JSON.stringify(cf13b));
+await page.click('#btnRenumApply');
+await page.waitForTimeout(500);
+refs13 = await getMockRefs();
+if (refs13[0].text !== '(2)') fail('手动刷新引用后应更新为 (2): ' + JSON.stringify(refs13));
+console.log('13b) 自动更新引用关闭：重排编号后引用保持 (1) 并提示已关闭；手动「刷新引用」确认 (1) → (2) 后更新');
+
+// 13c 恢复默认：两个自动开关回开并持久化
+await page.click('#btnSettings');
+await page.waitForTimeout(120);
+await page.click('#btnSettingsReset');
+await page.click('#btnSettingsSave');
+await page.waitForTimeout(300);
+const st13 = await page.evaluate(() => ({
+  an: window.__formulaEditor.autoNumber, ar: window.__formulaEditor.autoRefs,
+  ns: localStorage.getItem('mathcraft.autoNumber'), rs: localStorage.getItem('mathcraft.autoRefs'),
+}));
+if (!st13.an || !st13.ar || st13.ns !== '1' || st13.rs !== '1') fail('13c 恢复默认自动开关不对: ' + JSON.stringify(st13));
+console.log('13c) 恢复默认：自动更新编号/引用回开并写入 mathcraft.autoNumber/autoRefs=1');
 
 console.log('pageerrors:', JSON.stringify(errors));
 if (errors.length) fail('页面报错: ' + errors.join('; '));

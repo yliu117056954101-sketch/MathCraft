@@ -18,6 +18,8 @@
     numBracket: "en", // 编号括号：en=() / zh=（）（localStorage 持久化 mathcraft.numberBracket）
     refBracket: "en", // 引用括号：en=() / zh=（）（localStorage: mathcraft.refBracket，与编号分开）
     refKind: "eq", // 引用类型：eq=带括号 (1) / ref=纯数字 1（localStorage: mathcraft.refKind）
+    autoNumber: true, // 自动更新编号：插入/替换公式后自动顺延全篇编号（mathcraft.autoNumber，默认开）
+    autoRefs: true, // 自动更新引用：编号变化后自动刷新正文引用（mathcraft.autoRefs，默认开）
     fontSize: 12,
     fontFollow: true, // 新建公式时跟随光标/选区文字的字号；点 A−/A+ 或载入已有公式则切为手动
     ctxBusy: false,
@@ -52,6 +54,12 @@
   /** 括号样式：en=英文圆括号 ( ) / zh=中文全角括号（ ）。
    *  1.7.2 起编号与引用分开配置（localStorage: mathcraft.numberBracket / mathcraft.refBracket）；
    *  旧版只有 numberBracket：迁移时引用默认跟随旧值。 */
+  function loadAutoFlag(key) {
+    try {
+      const v = localStorage.getItem(key);
+      return !(v === "0" || v === "off" || v === "false");
+    } catch (e) { return true; }
+  }
   function loadFormats() {
     let num = "en", ref = "en", refKind = "eq";
     try {
@@ -61,7 +69,7 @@
       ref = rv === "zh" ? "zh" : rv === "en" ? "en" : num;
       refKind = localStorage.getItem("mathcraft.refKind") === "ref" ? "ref" : "eq";
     } catch (e) {}
-    return { num: num, ref: ref, refKind: refKind };
+    return { num: num, ref: ref, refKind: refKind, autoNumber: loadAutoFlag("mathcraft.autoNumber"), autoRefs: loadAutoFlag("mathcraft.autoRefs") };
   }
   function fmtNumber(tag, style) {
     return style === "zh" ? "（" + tag + "）" : "(" + tag + ")";
@@ -288,26 +296,29 @@
         return;
       }
       applyNumberCache(plan);
-      // 编号变了，正文里带书签的引用也要跟着刷新（只改引用书签范围）
-      const rr = await silentRefreshRefs();
+      // 1.7.4：自动更新引用开启时，编号变了才自动刷新带书签引用；关闭后需手动「刷新引用」
+      const rr = state.autoRefs ? await silentRefreshRefs() : null;
       const refApplied = rr ? (rr.applied || 0) : 0;
       const warns = [];
       if (rn.skipped) warns.push("编号跳过 " + rn.skipped + " 处：" + ((rn.warnings || []).slice(0, 2).join("；") || "位置已变化"));
       if (rr && rr.skipped) warns.push("引用跳过 " + rr.skipped + " 处：" + ((rr.warnings || []).slice(0, 2).join("；") || "内容已变化"));
+      toast("已重排编号：更新 " + (rn.applied || 0) + " 个" + (refApplied ? "，刷新引用 " + refApplied + " 处" : "") + (!state.autoRefs && (rn.applied || 0) > 0 ? "（自动更新引用已关闭）" : ""));
+      if (state.mock) renderMockDoc();
+      await refresh();
+      // 注意：refresh() 成功会清掉错误条，所以提示要在 refresh 之后再写，才能常驻
       if (warns.length) {
         showError("已重排编号 " + (rn.applied || 0) + " 个" + (refApplied ? "、引用 " + refApplied + " 处" : "") + "；" + warns.join("；"), false);
+      } else if (!state.autoRefs && (rn.applied || 0) > 0) {
+        showError("已重排编号 " + (rn.applied || 0) + " 个；自动更新引用已关闭，引用未刷新，可点「刷新引用」", true);
       } else {
         showError("", false);
       }
-      toast("已重排编号：更新 " + (rn.applied || 0) + " 个" + (refApplied ? "，刷新引用 " + refApplied + " 处" : ""));
-      if (state.mock) renderMockDoc();
-      refresh();
     } catch (e) {
       showError("重排编号失败：" + (e && e.message ? e.message : e), false);
     }
   }
   // ---------- 格式设置（1.7.2 起）：编号括号、引用括号、引用类型（带括号/纯数字）在单独设置界面配置 ----------
-  let draftFormat = { num: "en", ref: "en", refKind: "eq" };
+  let draftFormat = { num: "en", ref: "en", refKind: "eq", autoNumber: true, autoRefs: true };
   function refPreviewText(kind, bracket) {
     return kind === "ref" ? "1" : fmtNumber("1", bracket);
   }
@@ -326,9 +337,15 @@
     const pn = $("setPvNum"), pr = $("setPvRef");
     if (pn) pn.textContent = fmtNumber("1", n);
     if (pr) pr.textContent = refPreviewText(k, r);
+    const an = $("setAutoNumber"), ar = $("setAutoRefs");
+    if (an) an.checked = !!draftFormat.autoNumber;
+    if (ar) ar.checked = !!draftFormat.autoRefs;
   }
   function openSettings() {
-    draftFormat = { num: state.numBracket, ref: state.refBracket, refKind: state.refKind };
+    draftFormat = {
+      num: state.numBracket, ref: state.refBracket, refKind: state.refKind,
+      autoNumber: !!state.autoNumber, autoRefs: !!state.autoRefs,
+    };
     renderSettings();
     const mask = $("settingsMask");
     if (mask) mask.hidden = false;
@@ -341,23 +358,31 @@
     const n = draftFormat.num === "zh" ? "zh" : "en";
     const r = draftFormat.ref === "zh" ? "zh" : "en";
     const k = draftFormat.refKind === "ref" ? "ref" : "eq";
+    const an = !!draftFormat.autoNumber;
+    const ar = !!draftFormat.autoRefs;
     state.numBracket = n;
     state.refBracket = r;
     state.refKind = k;
+    state.autoNumber = an;
+    state.autoRefs = ar;
     try {
       localStorage.setItem("mathcraft.numberBracket", n);
       localStorage.setItem("mathcraft.refBracket", r);
       localStorage.setItem("mathcraft.refKind", k);
+      localStorage.setItem("mathcraft.autoNumber", an ? "1" : "0");
+      localStorage.setItem("mathcraft.autoRefs", ar ? "1" : "0");
     } catch (e) {}
     closeSettings();
     updateChrome();
     refresh();
-    toast("已保存：编号 " + fmtNumber("1", n) + " · 引用 " + refPreviewText(k, r) + "（" + (k === "ref" ? "纯数字" : "带括号") + "）");
+    toast("已保存：编号 " + fmtNumber("1", n) + " · 引用 " + refPreviewText(k, r) + "（" + (k === "ref" ? "纯数字" : "带括号") + "）" + " · 自动更新" + (an ? "开" : "关") + "/" + (ar ? "开" : "关"));
   }
   function setDraftFormat(which, val) {
     if (which === "num") draftFormat.num = val === "zh" ? "zh" : "en";
     else if (which === "ref") draftFormat.ref = val === "zh" ? "zh" : "en";
     else if (which === "refKind") draftFormat.refKind = val === "ref" ? "ref" : "eq";
+    else if (which === "autoNumber") draftFormat.autoNumber = !!val;
+    else if (which === "autoRefs") draftFormat.autoRefs = !!val;
     renderSettings();
   }
 
@@ -1439,17 +1464,24 @@
           }
         } catch (e) {}
         state.ignoreKey = null;
-        // 1.7.0：插入/替换后自动顺延编号（只扫描并改写「外置编号版式」段落的编号文本；
-        // \tag{名字} 按文档顺序取号、\tag{数字} 保持固定；失败不影响已写入的公式，可手动点「重排编号」）
+        // 1.7.0/1.7.4：插入/替换后自动顺延编号（只扫描并改写「外置编号版式」段落的编号文本；
+        // \tag{名字} 按文档顺序取号、\tag{数字} 保持固定）。设置里「自动更新编号」关闭时只给当前公式取号，不动其它编号。
         let rn = null;
+        let numberSkipped = 0;
         try {
-          if (state.bridge && typeof state.bridge.renumberAll === "function") {
-            rn = await state.bridge.renumberAll({ bracket: state.numBracket });
+          if (state.autoNumber) {
+            if (state.bridge && typeof state.bridge.renumberAll === "function") {
+              rn = await state.bridge.renumberAll({ bracket: state.numBracket });
+            }
+          } else if (state.bridge && typeof state.bridge.renumberCurrent === "function") {
+            rn = await state.bridge.renumberCurrent({ bracket: state.numBracket, currentId: state.editingId });
+            if (rn && rn.ok) numberSkipped = Math.max(0, Number(rn.totalChanges || 0) - Number(rn.applied || 0));
           }
         } catch (e) { rn = null; }
         if (rn && rn.ok) applyNumberCache(rn);
-        // 1.7.1：编号可能变了 → 正文里带书签的引用跟着刷新（只改书签范围文本）
-        const rr = await silentRefreshRefs();
+        // 1.7.1/1.7.4：编号变了且「自动更新引用」开启 → 刷新正文里带书签的引用（只改书签范围文本）
+        let rr = null;
+        if (state.autoRefs && rn && rn.ok && (rn.applied || 0) > 0) rr = await silentRefreshRefs();
         const refApplied = rr ? (rr.applied || 0) : 0;
         if (res.warning) {
           // 写入成功但有警告（例如外置编号文字未写入）：错误条常驻，别只靠一闪而过的 toast
@@ -1457,13 +1489,15 @@
           setTimeout(() => toast(res.warning), 800);
         } else if ((rn && rn.ok && rn.applied > 0) || refApplied > 0) {
           const bits = [];
-          if (rn && rn.ok && rn.applied > 0) bits.push("自动顺延编号 " + rn.applied + " 处");
+          if (rn && rn.ok && rn.applied > 0) bits.push((state.autoNumber ? "自动顺延编号 " : "当前公式取号 ") + rn.applied + " 处");
           if (refApplied > 0) bits.push("刷新引用 " + refApplied + " 处");
           toast((wasEditing ? "已写入公式（更新）" : "已写入公式") + "，" + bits.join("、"));
         } else {
           toast(wasEditing ? "已写入公式（更新）" : "已写入公式");
         }
-        if (!res.warning && ((rn && rn.ok && rn.skipped > 0) || (rr && rr.skipped > 0))) {
+        if (!res.warning && !state.autoNumber && numberSkipped > 0) {
+          showError("自动更新编号已关闭：仅当前公式取号；另有 " + numberSkipped + " 个编号未调整（可能重号/缺号），可点「重排编号」", true);
+        } else if (!res.warning && ((rn && rn.ok && rn.skipped > 0) || (rr && rr.skipped > 0))) {
           const warns = [];
           if (rn && rn.ok && rn.skipped > 0) warns.push("编号 " + rn.skipped + " 处未更新：" + ((rn.warnings || []).slice(0, 2).join("；") || "位置已变化"));
           if (rr && rr.skipped > 0) warns.push("引用 " + rr.skipped + " 处未更新：" + ((rr.warnings || []).slice(0, 2).join("；") || "内容已变化"));
@@ -1741,13 +1775,16 @@
     bind("btnSettingsClose", () => closeSettings());
     bind("btnSettingsCancel", () => closeSettings());
     bind("btnSettingsSave", () => saveSettings());
-    bind("btnSettingsReset", () => { draftFormat = { num: "en", ref: "en", refKind: "eq" }; renderSettings(); });
+    bind("btnSettingsReset", () => { draftFormat = { num: "en", ref: "en", refKind: "eq", autoNumber: true, autoRefs: true }; renderSettings(); });
     bind("setNumEn", () => setDraftFormat("num", "en"));
     bind("setNumZh", () => setDraftFormat("num", "zh"));
     bind("setRefEn", () => setDraftFormat("ref", "en"));
     bind("setRefZh", () => setDraftFormat("ref", "zh"));
     bind("setRefKindEq", () => setDraftFormat("refKind", "eq"));
     bind("setRefKindNum", () => setDraftFormat("refKind", "ref"));
+    const cbAutoNum = $("setAutoNumber"), cbAutoRefs = $("setAutoRefs");
+    if (cbAutoNum) cbAutoNum.addEventListener("change", () => setDraftFormat("autoNumber", !!cbAutoNum.checked));
+    if (cbAutoRefs) cbAutoRefs.addEventListener("change", () => setDraftFormat("autoRefs", !!cbAutoRefs.checked));
     const smask = $("settingsMask");
     if (smask) smask.addEventListener("click", (ev) => { if (ev.target === smask) closeSettings(); });
     bind("btnRenumber", () => startRenumber());
@@ -2200,6 +2237,8 @@
       state.numBracket = fm0.num;
       state.refBracket = fm0.ref;
       state.refKind = fm0.refKind;
+      state.autoNumber = fm0.autoNumber;
+      state.autoRefs = fm0.autoRefs;
       const eqx = await window.Eqx.load("wasm/eqx_wasm.wasm");
       state.eqx = eqx;
       state.meta = eqx.meta();

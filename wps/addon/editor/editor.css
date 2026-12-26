@@ -302,6 +302,28 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
   line-height: 1.5;
 }
 .set-preview b { color: #1b4f9c; font-weight: 650; }
+.set-switch {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 5px 6px;
+  border: 1px solid #eef1f6;
+  border-radius: 7px;
+  background: #fbfcfe;
+  cursor: pointer;
+}
+.set-switch + .set-switch { margin-top: 5px; }
+.set-switch input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 1px 0 0;
+  accent-color: #1d6ff2;
+  cursor: pointer;
+}
+.set-switch .sw-txt { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.set-switch .sw-txt b { font-size: 11.5px; color: #2b3a52; font-weight: 650; }
+.set-switch .sw-txt em { font-style: normal; font-size: 10.5px; color: #7b869a; line-height: 1.45; }
 .set-note { font-size: 10.5px; color: #8792a6; line-height: 1.5; }
 .settings-foot {
   display: flex;
@@ -647,7 +669,7 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 
 /* ---------- 自动更新（顶栏按钮 + 设置面板） ---------- */
 .up-btn {
-  margin-left: auto;
+  margin-left: 0;
   position: relative;
   height: 24px;
   min-height: 24px;
@@ -659,6 +681,26 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
   color: #33405a;
   flex: 0 0 auto;
 }
+/* 顶栏设置按钮（1.7.4 起：从编号行移到顶栏，更新按钮左侧） */
+.gear-btn {
+  margin-left: auto;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: #fff;
+  color: #33405a;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.gear-btn:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); }
 .up-btn:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); }
 .up-dot {
   position: absolute;

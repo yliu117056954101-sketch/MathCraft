@@ -100,6 +100,21 @@
       return Object.assign({}, r, { plan: { total: plan.total, names: plan.names || {}, duplicates: plan.duplicates || [] } });
     }
 
+    /** 只给「当前刚插入/替换的公式」取号（自动更新编号关闭时用）：不写其它公式的编号，返回 totalChanges 供提示可能重号 */
+    async renumberCurrent(opts) {
+      const plan = await this.planNumbering(opts);
+      if (!plan.ok) return plan;
+      const meta = { total: plan.total, names: plan.names || {}, duplicates: plan.duplicates || [] };
+      const all = plan.changes || [];
+      const key = opts && opts.currentId != null ? String(opts.currentId) : null;
+      const rec = key != null ? all.find((c) => c.key === key) : null;
+      const base = Object.assign({ ok: true, applied: 0, skipped: 0, warnings: [], totalChanges: all.length, plan: meta }, meta);
+      if (!rec) return base;
+      const single = { ok: true, total: plan.total, changes: [rec], names: plan.names, duplicates: plan.duplicates, _items: plan._items, skippedCount: 0 };
+      const r = await this.applyNumbering(single);
+      return Object.assign({}, base, r, { totalChanges: all.length, plan: meta });
+    }
+
     /** 模拟：在“正文光标处”插入引用（真实 WPS 里是正文文本 + 书签；这里记在 refs 数组） */
     async insertReference(f) {
       const type = f && f.type === "ref" ? "ref" : "eq";
@@ -853,6 +868,32 @@
       }
       const r = await this.applyNumbering(plan);
       return Object.assign({}, r, { plan: meta });
+    }
+
+    /** 只给「当前刚插入/替换的公式」（editingShape）取号：自动更新编号关闭时用，不写其它公式的编号。
+     *  totalChanges = 全篇按新顺序应改的编号处数（用于提示「另有 N 个编号未调整，可能重号」）。 */
+    async renumberCurrent(opts) {
+      const plan = await this.planNumbering(opts);
+      if (!plan.ok) return plan;
+      const meta = { total: plan.total, names: plan.names || {}, duplicates: plan.duplicates || [] };
+      const all = plan.changes || [];
+      const cur = this.editingShape;
+      let rec = null;
+      if (cur) {
+        const items = plan._items || {};
+        for (const k of Object.keys(items)) {
+          if (items[k].shape === cur) {
+            const key = items[k].key;
+            rec = all.find((c) => c.key === key) || null;
+            break;
+          }
+        }
+      }
+      const base = Object.assign({ ok: true, applied: 0, skipped: 0, warnings: [], totalChanges: all.length, plan: meta }, meta);
+      if (!rec) return base;
+      const single = { ok: true, total: plan.total, changes: [rec], names: plan.names, duplicates: plan.duplicates, _items: plan._items, skippedCount: 0 };
+      const r = await this.applyNumbering(single);
+      return Object.assign({}, base, r, { totalChanges: all.length, plan: meta });
     }
 
     /** 列出文档里 MathCraft 的引用书签（只读）：名以 mc_e_ / mc_r_ 开头（格式见 core/equation-number.js） */

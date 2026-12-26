@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>公式编辑器 · MathCraft 1.7.3（WPS 加载项）</title>
+  <title>公式编辑器 · MathCraft 1.7.4（WPS 加载项）</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="editor/editor.css" />
 </head>
@@ -11,8 +11,9 @@
   <div id="app">
     <div class="topbar">
       <span class="brand" aria-hidden="true">ƒx</span>
-      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.7.3（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.7.3</span></span>
+      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.7.4（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.7.4</span></span>
       <span class="subtitle" id="subtitle">初始化中…</span>
+      <button id="btnSettings" class="gear-btn" type="button" title="格式与自动更新设置" aria-label="设置">⚙</button>
       <button id="btnUpdate" class="up-btn" type="button" title="检查更新与自动更新设置">更新<span id="upDot" class="up-dot" hidden></span></button>
     </div>
 
@@ -41,9 +42,8 @@
       </span>
     </div>
 
-    <div class="num-row" id="numRow" title="行间公式 + \tag{编号/名字} 的编号与引用括号在「设置」里分别配置">
+    <div class="num-row" id="numRow" title="行间公式 + \tag{编号/名字} 的编号与引用括号在顶栏「⚙ 设置」里配置">
       <span class="num-lbl">编号</span>
-      <button id="btnSettings" class="set-btn" type="button" title="打开设置：分别设置编号格式（括号）与引用格式（括号）">⚙ 设置</button>
       <button id="btnRenumber" class="renum-btn" type="button" title="按文档顺序重排编号：\tag{名字} 自动取顺序号，\tag{数字} 保持固定；先预览再应用">重排编号</button>
       <span class="num-hint" id="numHint">编号 (1) · 引用 (1)</span>
     </div>
@@ -92,8 +92,20 @@
               <button id="setRefKindNum" type="button" title="插入纯数字引用，如 1">纯数字 1</button>
             </div>
           </div>
+          <div class="set-group">
+            <div class="set-name">自动更新</div>
+            <label class="set-switch" title="开：插入/替换公式后自动按顺序重排全篇编号；关：只给当前公式取号，其他编号不动">
+              <input id="setAutoNumber" type="checkbox" checked />
+              <span class="sw-txt"><b>自动更新编号</b><em>插入/替换公式后自动顺延全篇编号；关闭后只给当前公式取号，其他编号不动（可能重号，可手动「重排编号」）</em></span>
+            </label>
+            <label class="set-switch" title="开：编号变化（含重排编号）后自动刷新正文引用；关：需手动点「刷新引用」">
+              <input id="setAutoRefs" type="checkbox" checked />
+              <span class="sw-txt"><b>自动更新引用</b><em>编号变化（含「重排编号」）后自动刷新正文里带书签的引用；关闭后需手动点「刷新引用」</em></span>
+            </label>
+          </div>
           <div class="set-preview">预览：编号 <b id="setPvNum">(1)</b> · 正文引用 见式 <b id="setPvRef">(1)</b></div>
           <div class="set-note">保存后对新插入的编号/引用立即生效；文档里已有的编号与引用在点「重排编号」/「刷新引用」时按新格式更新。</div>
+          <div class="set-note">自动更新编号/引用关闭后只是不自动改，手动「重排编号」「刷新引用」仍可用（都会先预览确认）。</div>
         </div>
         <div class="settings-foot">
           <button id="btnSettingsReset" type="button" title="恢复英文括号默认">恢复默认</button>
