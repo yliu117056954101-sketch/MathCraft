@@ -230,6 +230,47 @@ button.ghost:hover { background: #f0f3f8; border-color: transparent; color: #334
 }
 .renum-confirm button.primary { background: #d98a1f; border-color: #d98a1f; color: #fff; }
 
+/* 正文引用（1.7.1 起：选公式名字 → 在正文光标处插入带书签的编号引用；可刷新） */
+.ref-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 5px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  background: #fbfcfe;
+  font-size: 11px;
+  color: var(--muted);
+}
+.ref-row .num-lbl { color: #5b6577; flex: none; }
+.ref-row select {
+  flex: 1 1 64px;
+  min-width: 56px;
+  max-width: 150px;
+  height: 21px;
+  padding: 0 2px;
+  border: 1px solid #cfd8e6;
+  border-radius: 6px;
+  background: #fff;
+  color: #2b3648;
+  font-size: 11px;
+}
+.ref-row button {
+  height: 21px;
+  padding: 0 6px;
+  border: 1px solid #cfd8e6;
+  border-radius: 6px;
+  background: #fff;
+  color: #2f5fb3;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+.ref-row button:hover:not(:disabled) { background: #eef4ff; border-color: #9fbcf0; }
+.ref-row button:disabled { opacity: 0.45; cursor: default; }
+@media (max-width: 300px) { .ref-row select { max-width: 100px; } }
+
 /* ---------- 卡片通用 ---------- */
 .card-head {
   display: flex;

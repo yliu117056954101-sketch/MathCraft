@@ -311,6 +311,65 @@ console.log('10e) 中文括号 + 命名 \\tag{kinetic}：全部编号变全角�
 await page.click('#btnBrEn');
 await page.waitForTimeout(200);
 
+// 11) 正文引用（1.7.1）：选公式名字 → 在“正文光标处”插入带书签引用；刷新引用先预览确认
+const getMockRefs = () => page.evaluate(() => window.__formulaEditor.mock.refs.map((r) => ({ id: r.id, type: r.type, name: r.name, text: r.text, bookmark: r.bookmark })));
+const pickRefName = async (name) => {
+  await page.selectOption('#selRefName', name);
+  await page.waitForTimeout(80);
+};
+await pickRefName('energy');
+await page.click('#btnInsertRefEq');
+await page.waitForTimeout(350);
+let refs11 = await getMockRefs();
+if (refs11.length !== 1 || refs11[0].type !== 'eq' || refs11[0].name !== 'energy' || refs11[0].text !== '(1)' || refs11[0].bookmark !== 'mc_e_1_energy') {
+  fail('插入 (1) 引用不对: ' + JSON.stringify(refs11));
+}
+await pickRefName('force');
+await page.click('#btnInsertRefNum');
+await page.waitForTimeout(350);
+await pickRefName('energy');
+await page.click('#btnInsertRefEq');
+await page.waitForTimeout(350);
+refs11 = await getMockRefs();
+if (refs11.length !== 3 || refs11[1].type !== 'ref' || refs11[1].text !== '2' || refs11[1].bookmark !== 'mc_r_1_force' || refs11[2].bookmark !== 'mc_e_2_energy' || refs11[2].text !== '(1)') {
+  fail('插入编号引用/第二个同名引用不对: ' + JSON.stringify(refs11));
+}
+console.log('11a) 选名字插入引用：energy→(1)、force→2；同名引用书签自动编号 mc_e_1_/mc_e_2_');
+
+// 弄脏一处引用 → 刷新引用先出确认条 → 应用恢复
+await page.evaluate(() => { window.__formulaEditor.mock.refs[0].text = '(9)'; });
+await page.click('#btnRefreshRefs');
+await page.waitForTimeout(350);
+const cf11 = await page.evaluate(() => ({ hidden: document.getElementById('renumConfirm').hidden, text: document.getElementById('renumText').textContent, err: document.getElementById('editorError').textContent }));
+if (cf11.hidden || !cf11.text.includes('(9) → (1)') || !cf11.text.includes('将更新 1 / 3 处引用')) fail('刷新引用确认条不对: ' + JSON.stringify(cf11));
+await page.click('#btnRenumApply');
+await page.waitForTimeout(450);
+refs11 = await getMockRefs();
+if (refs11[0].text !== '(1)') fail('刷新引用后应恢复 (1): ' + JSON.stringify(refs11));
+console.log('11b) 刷新引用：先预览 (9) → (1)，确认后只改书签范围引用文本');
+
+// 中文括号下插入 eq 引用应为全角（1）
+await page.click('#btnBrZh');
+await page.waitForTimeout(250);
+await pickRefName('energy');
+await page.click('#btnInsertRefEq');
+await page.waitForTimeout(350);
+refs11 = await getMockRefs();
+if (refs11.length !== 4 || refs11[3].text !== '（1）' || refs11[3].bookmark !== 'mc_e_3_energy') fail('中文括号引用不对: ' + JSON.stringify(refs11));
+await page.click('#btnBrEn');
+await page.waitForTimeout(200);
+console.log('11c) 中文括号下插入引用：显示（1），书签 mc_e_3_energy');
+
+// 引用目标不存在（公式改名/删除）：刷新给出未解析提示，不改引用文本
+await page.evaluate(() => { window.__formulaEditor.mock.items[0].latex = 'E=mc^2 \\tag{other}'; });
+await page.click('#btnRefreshRefs');
+await page.waitForTimeout(350);
+const un11 = await page.evaluate(() => ({ hidden: document.getElementById('renumConfirm').hidden, err: document.getElementById('editorError').textContent, toast: document.getElementById('toast').textContent }));
+if (!un11.hidden || !un11.err.includes('找不到对应公式名字') || !un11.err.includes('energy')) fail('未解析引用提示不对: ' + JSON.stringify(un11));
+refs11 = await getMockRefs();
+if (refs11[0].text !== '(1)') fail('未解析引用不应被改动: ' + JSON.stringify(refs11));
+console.log('11d) 引用名字找不到：明确提示未解析（energy），不改动引用文本');
+
 console.log('pageerrors:', JSON.stringify(errors));
 if (errors.length) fail('页面报错: ' + errors.join('; '));
 console.log('EDITOR ENHANCE TEST PASSED');

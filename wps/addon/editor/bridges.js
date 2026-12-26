@@ -15,7 +15,9 @@
       this.capabilities = { insert: true, replace: true, readSelection: false, baseline: false, contextFontSize: true };
       this.isMock = true;
       this.items = [];
+      this.refs = []; // 正文引用（模拟）：{id,type,name,text,bookmark}
       this.nextId = 1;
+      this.nextRefId = 1;
       this.onChange = onChange || function () {};
     }
     async getSelectedFormula() { return null; }
@@ -96,6 +98,67 @@
       }
       const r = await this.applyNumbering(plan);
       return Object.assign({}, r, { plan: { total: plan.total, names: plan.names || {}, duplicates: plan.duplicates || [] } });
+    }
+
+    /** 模拟：在“正文光标处”插入引用（真实 WPS 里是正文文本 + 书签；这里记在 refs 数组） */
+    async insertReference(f) {
+      const type = f && f.type === "ref" ? "ref" : "eq";
+      const name = String((f && f.name) || "").trim();
+      const text = String((f && f.text) || "");
+      if (!name || !text) return { ok: false, message: "引用内容为空" };
+      let seq = 1;
+      let bm = MathCraftNumber.encodeRefBookmark(type, name, seq);
+      if (!bm) return { ok: false, message: "引用名太长或含特殊字符（建议 16 个字符以内）" };
+      while (this.refs.some((r) => r.bookmark === bm)) {
+        seq += 1;
+        bm = MathCraftNumber.encodeRefBookmark(type, name, seq);
+        if (!bm) return { ok: false, message: "同名引用过多或名字太长" };
+      }
+      const id = "r" + this.nextRefId++;
+      this.refs.push({ id, type, name, text, bookmark: bm });
+      this.onChange();
+      return { ok: true, id, bookmark: bm, text };
+    }
+
+    async planReferences(opts) {
+      const bracket = opts && opts.bracket === "zh" ? "zh" : "en";
+      const plan = await this.planNumbering({ bracket });
+      if (!plan.ok) return plan;
+      const names = plan.names || {};
+      const changes = [];
+      const unresolved = [];
+      let total = 0;
+      for (const r of this.refs) {
+        total++;
+        if (names[r.name] == null) { unresolved.push({ name: r.name, bookmark: r.bookmark, text: r.text }); continue; }
+        const want = MathCraftNumber.refText(r.type, names[r.name], bracket);
+        if (want !== r.text) changes.push({ key: r.id, bookmark: r.bookmark, name: r.name, type: r.type, oldText: r.text, newText: want });
+      }
+      return { ok: true, total, changes, unresolved, names };
+    }
+
+    async applyReferences(plan) {
+      if (!plan || !Array.isArray(plan.changes)) return { ok: false, message: "引用计划无效" };
+      let applied = 0, skipped = 0;
+      const warnings = [];
+      for (const c of plan.changes) {
+        const r = this.refs.find((x) => x.id === c.key);
+        if (!r) { skipped++; continue; }
+        if (r.text !== c.oldText) { skipped++; warnings.push("引用文本已变化，已跳过"); continue; }
+        r.text = c.newText;
+        applied++;
+      }
+      if (applied) this.onChange();
+      return { ok: true, applied, skipped, warnings, total: plan.total, unresolved: plan.unresolved || [] };
+    }
+
+    async refreshReferences(opts) {
+      const plan = await this.planReferences(opts);
+      if (!plan.ok) return plan;
+      const meta = { total: plan.total, names: plan.names || {}, unresolved: plan.unresolved || [] };
+      if (!plan.changes.length) return Object.assign({ ok: true, applied: 0, skipped: 0, warnings: [] }, meta);
+      const r = await this.applyReferences(plan);
+      return Object.assign({}, r, meta);
     }
   }
 
@@ -790,6 +853,172 @@
       }
       const r = await this.applyNumbering(plan);
       return Object.assign({}, r, { plan: meta });
+    }
+
+    /** 列出文档里 MathCraft 的引用书签（只读）：名以 mc_e_ / mc_r_ 开头（格式见 core/equation-number.js） */
+    _listRefBookmarks(doc) {
+      const out = [];
+      if (!doc) return out;
+      let bms = null, count = 0;
+      try { bms = doc.Bookmarks; count = Number(bms && bms.Count) || 0; } catch (e) { bms = null; count = 0; }
+      if (!bms) return out;
+      for (let i = 1; i <= count; i++) {
+        let bm = null;
+        try { bm = bms.Item(i); } catch (e) { continue; }
+        if (!bm) continue;
+        let name = "";
+        try { name = String(bm.Name || ""); } catch (e) { name = ""; }
+        if (!/^mc_[er]_/.test(name)) continue;
+        let st = NaN, en = NaN, text = "";
+        try {
+          st = Number(bm.Range.Start);
+          en = Number(bm.Range.End);
+          text = String(bm.Range.Text || "");
+        } catch (e) { continue; }
+        if (!isFinite(st) || !isFinite(en)) continue;
+        out.push({ name: name, start: st, end: en, text: text });
+      }
+      return out;
+    }
+
+    /** 在文档当前光标处插入引用：真实文本 + 书签（形如 (1) / 1），后续刷新只改这些书签范围。
+     *  有选区时先折叠到选区末尾（不覆盖用户选中的正文）。书签创建失败仍插入文本，但返回 warning。 */
+    async insertReference(f) {
+      const Num = typeof MathCraftNumber !== "undefined" ? MathCraftNumber : null;
+      if (!Num) return { ok: false, message: "引用模块（equation-number.js）未加载" };
+      try {
+        const doc = this._activeDoc();
+        if (!doc) return { ok: false, message: "当前没有活动的 WPS 文档，请先在正文里点一下定位光标" };
+        const type = f && f.type === "ref" ? "ref" : "eq";
+        const name = String((f && f.name) || "").trim();
+        const text = String((f && f.text) || "");
+        if (!name || !text) return { ok: false, message: "引用内容为空" };
+        const sel = this._activeSelection(doc);
+        if (!sel || typeof sel.TypeText !== "function") return { ok: false, message: "取不到文档光标，请先在正文里点一下定位" };
+        // 有选区先折叠到末尾，避免把选中的正文替换掉
+        try {
+          const sr = sel.Range;
+          if (sr && Number(sr.End) > Number(sr.Start) && typeof sel.Collapse === "function") await sel.Collapse(0);
+        } catch (e) {}
+        // 选一个未占用的书签名（同名引用多次插入用序号区分）
+        let bmName = null;
+        for (let seq = 1; seq <= 200; seq++) {
+          const cand = Num.encodeRefBookmark(type, name, seq);
+          if (!cand) return { ok: false, message: "引用名太长或含特殊字符（建议 16 个字符以内，字母数字为主）" };
+          let exists = false;
+          try { exists = !!(doc.Bookmarks && doc.Bookmarks.Item(cand)); } catch (e) { exists = false; }
+          if (!exists) { bmName = cand; break; }
+        }
+        if (!bmName) return { ok: false, message: "同名引用过多，无法再插入" };
+        let start = NaN;
+        try { start = Number(sel.Range && sel.Range.Start); } catch (e) { start = NaN; }
+        await sel.TypeText(text);
+        let endPos = NaN;
+        try { endPos = Number(sel.Range && sel.Range.End); } catch (e) { endPos = NaN; }
+        let range = null;
+        if (isFinite(start)) { try { range = doc.Range(start, start + text.length); } catch (e) { range = null; } }
+        if (!range && isFinite(endPos)) { try { range = doc.Range(endPos - text.length, endPos); } catch (e) { range = null; } }
+        if (!range) {
+          return { ok: true, text: text, warning: "已插入引用「" + text + "」，但无法定位书签范围（后续不会自动更新）" };
+        }
+        try {
+          if (!doc.Bookmarks || typeof doc.Bookmarks.Add !== "function") throw new Error("宿主不支持 Bookmarks.Add");
+          doc.Bookmarks.Add(bmName, range);
+          return { ok: true, text: text, bookmark: bmName };
+        } catch (e) {
+          return {
+            ok: true, text: text,
+            warning: "已插入引用「" + text + "」，但当前 WPS 环境无法创建引用书签（后续不会自动更新）：" + (e && e.message ? e.message : e),
+          };
+        }
+      } catch (e) {
+        return { ok: false, message: "插入引用失败：" + (e && e.message ? e.message : e) };
+      }
+    }
+
+    /** 扫描正文里的引用书签，计算新显示文本（只读）：eq → (1)/（1），ref → 1；
+     *  名字解析用当前外置编号计划的 names（\tag{名字} 与 \label{名字}）；找不到的名字列入 unresolved，不改动。 */
+    async planReferences(opts) {
+      const Num = typeof MathCraftNumber !== "undefined" ? MathCraftNumber : null;
+      if (!Num) return { ok: false, message: "引用模块（equation-number.js）未加载", changes: [] };
+      const doc = this._activeDoc();
+      if (!doc) return { ok: false, message: "当前没有活动的 WPS 文档", changes: [] };
+      if (!doc.Bookmarks) return { ok: false, message: "当前 WPS 环境不支持书签，无法刷新引用", changes: [] };
+      const bracket = opts && opts.bracket === "zh" ? "zh" : "en";
+      const plan = await this.planNumbering({ bracket: bracket });
+      if (!plan.ok) return plan;
+      const names = plan.names || {};
+      const raw = this._listRefBookmarks(doc);
+      const changes = [];
+      const unresolved = [];
+      let total = 0;
+      for (const bm of raw) {
+        const dec = Num.decodeRefBookmark(bm.name);
+        if (!dec) continue;
+        total++;
+        const disp = names[dec.name];
+        if (disp == null) { unresolved.push({ name: dec.name, bookmark: bm.name, text: bm.text }); continue; }
+        const want = Num.refText(dec.type, disp, bracket);
+        if (bm.text !== want) {
+          changes.push({ bookmark: bm.name, name: dec.name, type: dec.type, oldText: bm.text, newText: want, start: bm.start });
+        }
+      }
+      changes.sort((a, b) => b.start - a.start);
+      return { ok: true, total: total, changes: changes, unresolved: unresolved, names: names };
+    }
+
+    /** 应用引用刷新计划：只改每个引用书签范围内的文本（倒序），写后在同位置重建同名书签；
+     *  写入前校对当前文本==计划 oldText，不一致/找不到书签则跳过告警。 */
+    async applyReferences(plan) {
+      if (!plan || !Array.isArray(plan.changes)) return { ok: false, message: "引用计划无效" };
+      const doc = this._activeDoc();
+      if (!doc) return { ok: false, message: "当前没有活动的 WPS 文档" };
+      const bms = doc.Bookmarks;
+      if (!bms) return { ok: false, message: "当前 WPS 环境不支持书签，无法刷新引用" };
+      const list = plan.changes.slice().sort((a, b) => b.start - a.start);
+      let applied = 0, skipped = 0;
+      const warnings = [];
+      const su = this._screenOff();
+      try {
+        for (const c of list) {
+          try {
+            let bm = null;
+            try { bm = bms.Item(c.bookmark); } catch (e) { bm = null; }
+            if (!bm) { skipped++; warnings.push("找不到引用书签（" + c.name + "），已跳过"); continue; }
+            const cur = String(bm.Range && bm.Range.Text || "");
+            if (cur !== c.oldText) { skipped++; warnings.push("引用内容已变化（" + cur + "），已跳过"); continue; }
+            const st = Number(bm.Range.Start);
+            if (!isFinite(st) || st < 0) { skipped++; continue; }
+            const rr = doc.Range(st, st + cur.length);
+            if (!rr || typeof rr.Text === "undefined") { skipped++; warnings.push("引用范围不可写，已跳过"); continue; }
+            rr.Text = c.newText; // 替换文本会删掉范围里的旧书签
+            let readdOk = true;
+            try {
+              if (typeof bms.Add !== "function") throw new Error("无 Bookmarks.Add");
+              bms.Add(c.bookmark, doc.Range(st, st + c.newText.length));
+            } catch (e) {
+              readdOk = false;
+              warnings.push("引用已更新但书签重建失败：" + (e && e.message ? e.message : e));
+            }
+            applied++;
+            if (!readdOk) skipped++;
+          } catch (e) {
+            skipped++;
+            warnings.push("刷新引用失败：" + (e && e.message ? e.message : e));
+          }
+        }
+      } finally { this._screenRestore(su); }
+      return { ok: true, applied: applied, skipped: skipped, warnings: warnings, total: plan.total, unresolved: plan.unresolved || [] };
+    }
+
+    /** 扫描并刷新引用（plan + apply 一步）；供保存/重排后自动刷新与测试使用 */
+    async refreshReferences(opts) {
+      const plan = await this.planReferences(opts);
+      if (!plan.ok) return plan;
+      const meta = { total: plan.total, names: plan.names || {}, unresolved: plan.unresolved || [] };
+      if (!plan.changes.length) return Object.assign({ ok: true, applied: 0, skipped: 0, warnings: [] }, meta);
+      const r = await this.applyReferences(plan);
+      return Object.assign({}, r, meta);
     }
 
     /** 行间 + \tag 外置编号：空段落 → 设制表位、tab、插图、tab、编号文本（公式居中、编号右对齐页边距）。

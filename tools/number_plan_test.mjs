@@ -97,4 +97,32 @@ console.log("1) splitTopTag / isNumericTag / isNamedTag / rawNumberText 正常")
   console.log("4) 中间插入后后续编号顺延（(2)→(3)、(3)→(4)，新公式为 (2)）");
 }
 
+// 5) \label{name} 也进入引用名表；书签编码/解码往返；eq/ref 显示文本
+{
+  const items = [
+    { key: "a", latex: "E=mc^2 \\label{energy} \\tag{theory}", text: "(1)" },
+    { key: "b", latex: "F=ma \\label{force} \\tag{5}", text: "(5)" },
+    { key: "c", latex: "x=y \\label{energy} \\tag{other}", text: "(3)" },
+  ];
+  const p = N.planExternal(items, { bracket: "en" });
+  assert.equal(p.names.theory, "1");
+  assert.equal(p.names.energy, "1", "重名 label 保留第一个");
+  assert.equal(p.names.force, "5", "数字 tag 的 label 绑定其固定编号");
+  assert.equal(p.names.other, "3");
+  assert.ok(J(p.duplicates).includes("energy"), "重复 label 应列出: " + JSON.stringify(p.duplicates));
+  for (const [type, name] of [["eq", "energy"], ["ref", "eq:energy"], ["eq", "中文_1"], ["ref", "a-b.c"]]) {
+    const bm = N.encodeRefBookmark(type, name, 2);
+    assert.ok(bm && bm.length <= 40, "书签名合法且 ≤40: " + bm);
+    assert.ok(/^[A-Za-z][A-Za-z0-9_]*$/.test(bm), "书签名只含字母数字下划线: " + bm);
+    const d = N.decodeRefBookmark(bm);
+    assert.equal(d.type, type); assert.equal(d.name, name); assert.equal(d.seq, 2);
+  }
+  assert.equal(N.encodeRefBookmark("eq", "x".repeat(50), 1), null, "超长名字拒绝");
+  assert.equal(N.decodeRefBookmark("_Toc123"), null);
+  assert.equal(N.refText("eq", "3", "en"), "(3)");
+  assert.equal(N.refText("eq", "3", "zh"), "（3）");
+  assert.equal(N.refText("ref", "3", "zh"), "3");
+  console.log("5) label 进引用表；书签编码往返（含冒号/中文/特殊字符、≤40、拒绝超长）；eq/ref 文本");
+}
+
 console.log("NUMBER PLAN TEST PASSED");

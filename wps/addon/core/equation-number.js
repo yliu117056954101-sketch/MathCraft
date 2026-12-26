@@ -104,6 +104,65 @@
     return t;
   }
 
+  /** 从公式 LaTeX 里找出所有 \label{name} */
+  function parseLabels(latex) {
+    const out = [];
+    const src = String(latex == null ? "" : latex);
+    const re = /\\label\{([^{}]+)\}/g;
+    let m;
+    while ((m = re.exec(src))) {
+      const nm = m[1].trim();
+      if (nm) out.push(nm);
+    }
+    return out;
+  }
+
+  // ---------- 引用书签（1.7.1 起）：用 WPS/Word 书签标记正文里的引用文本，刷新时只改这些书签范围 ----------
+  // 书签名格式：mc_e_<编码> = (编号) 形式（eqref）、mc_r_<编码> = 纯编号（ref）；<编码> 把 [A-Za-z0-9] 直接保留，
+  // 其余字符（含 _、:、中文等）写成 _x<十六进制>_；书签名总长上限 40。
+  function encodeRefName(s) {
+    let out = "";
+    for (const ch of String(s == null ? "" : s)) {
+      if (/[A-Za-z0-9]/.test(ch)) out += ch;
+      else out += "_x" + ch.codePointAt(0).toString(16) + "_";
+    }
+    return out;
+  }
+  function encodeRefBookmark(type, name, seq) {
+    const nm = String(name == null ? "" : name).trim();
+    if (!nm) return null;
+    const t = type === "ref" ? "r" : "e";
+    const n = Math.max(1, Math.floor(Number(seq) || 1));
+    const bm = "mc_" + t + "_" + n + "_" + encodeRefName(nm);
+    return bm.length <= 40 ? bm : null;
+  }
+  function decodeRefBookmark(bmName) {
+    const m = /^mc_([er])_(\d{1,4})_([A-Za-z0-9_x]+)$/.exec(String(bmName == null ? "" : bmName));
+    if (!m) return null;
+    const body = m[3];
+    let out = "";
+    let i = 0;
+    while (i < body.length) {
+      if (body[i] === "_") {
+        const mm = /^_x([0-9a-fA-F]+)_/.exec(body.slice(i));
+        if (!mm) return null;
+        const cp = parseInt(mm[1], 16);
+        if (!isFinite(cp) || cp <= 0 || cp > 0x10ffff) return null;
+        try { out += String.fromCodePoint(cp); } catch (e) { return null; }
+        i += mm[0].length;
+      } else {
+        out += body[i++];
+      }
+    }
+    if (!out) return null;
+    return { type: m[1] === "e" ? "eq" : "ref", name: out, seq: parseInt(m[2], 10) || 1 };
+  }
+  /** 引用的显示文本：eq → (编号) / （编号）；ref → 编号 */
+  function refText(type, numberText, bracket) {
+    if (type === "ref") return String(numberText);
+    return wrapNumber(numberText, bracket, false);
+  }
+
   /** 计算外置编号计划（纯函数）。
    *  @param items [{key, latex, text, heightPt, fontSize}]，必须按文档顺序排列，且只包含「外置编号版式」的公式；
    *  @param opts {bracket:"en"|"zh"}
@@ -120,6 +179,13 @@
     const duplicates = [];
     const changes = [];
     const numbered = [];
+    const addName = (nm, disp) => {
+      if (Object.prototype.hasOwnProperty.call(names, nm)) {
+        if (names[nm] !== disp && !dupSeen[nm]) { dupSeen[nm] = true; duplicates.push(nm); }
+      } else {
+        names[nm] = disp;
+      }
+    };
     let idx = 0;
     for (const it of items || []) {
       const tt = splitTopTag(String((it && it.latex) || ""));
@@ -130,12 +196,10 @@
       let display = tt.tag;
       if (named) {
         display = String(idx);
-        if (Object.prototype.hasOwnProperty.call(names, tt.tag)) {
-          if (!dupSeen[tt.tag]) { dupSeen[tt.tag] = true; duplicates.push(tt.tag); }
-        } else {
-          names[tt.tag] = display;
-        }
+        addName(tt.tag, display);
       }
+      // \label{name} 也可作引用名：与公式当前显示的编号绑定
+      for (const lbl of parseLabels(tt.base)) addName(lbl, display);
       const newText = wrapNumber(display, bracket, false);
       const oldText = String(it.text == null ? "" : it.text);
       const rec = {
@@ -162,6 +226,10 @@
     isNamedTag: isNamedTag,
     wrapNumber: wrapNumber,
     rawNumberText: rawNumberText,
+    parseLabels: parseLabels,
+    encodeRefBookmark: encodeRefBookmark,
+    decodeRefBookmark: decodeRefBookmark,
+    refText: refText,
     planExternal: planExternal,
   };
 });

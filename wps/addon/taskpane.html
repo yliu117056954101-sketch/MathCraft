@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>公式编辑器 · MathCraft 1.7.0（WPS 加载项）</title>
+  <title>公式编辑器 · MathCraft 1.7.1（WPS 加载项）</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="editor/editor.css" />
 </head>
@@ -11,7 +11,7 @@
   <div id="app">
     <div class="topbar">
       <span class="brand" aria-hidden="true">ƒx</span>
-      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.7.0（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.7.0</span></span>
+      <span class="title" id="appTitle" title="公式编辑器 · MathCraft v1.7.1（WPS 加载项）"><span class="title-name">公式编辑器<span class="title-long"> · MathCraft</span></span><span class="ver">v1.7.1</span></span>
       <span class="subtitle" id="subtitle">初始化中…</span>
       <button id="btnUpdate" class="up-btn" type="button" title="检查更新与自动更新设置">更新<span id="upDot" class="up-dot" hidden></span></button>
     </div>
@@ -56,6 +56,13 @@
         <button id="btnRenumApply" class="primary" type="button">应用</button>
         <button id="btnRenumCancel" type="button">取消</button>
       </span>
+    </div>
+    <div class="ref-row" id="refRow" title="在正文光标处插入引用：带书签的引用会随编号自动刷新；只改引用文本，不动其他正文">
+      <span class="num-lbl">引用</span>
+      <select id="selRefName" title="选择要引用的公式名字（\tag{名字} 或 \label{名字}）"></select>
+      <button id="btnInsertRefEq" type="button" title="在正文光标处插入形如 (1) 的引用（随编号自动更新）">(1)</button>
+      <button id="btnInsertRefNum" type="button" title="在正文光标处插入纯数字引用，如 1（随编号自动更新）">1</button>
+      <button id="btnRefreshRefs" type="button" title="按当前编号刷新正文里的引用：先扫描预览，确认后应用">刷新引用</button>
     </div>
 
     <div class="source-card">
