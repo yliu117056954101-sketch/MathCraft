@@ -12,6 +12,26 @@ function makeEnv(opts = {}) {
   const fontLog = [];
   const state = { paraText: opts.paraText != null ? opts.paraText : "\r", pos: 0 };
   let tailSetter = opts.tail || null;
+  // 模拟 WPS 的 Font.Position 存储：按范围 [a,b] 记值；整磅取整（.5 银行家取整：10.5→10、11.5→12）
+  const positions = new Map();
+  const posLog = [];
+  const shapeStarts = new Set();
+  const wpsRound = (v) => {
+    const n = Number(v);
+    const s = n < 0 ? -1 : 1;
+    const a = Math.abs(n);
+    const fl = Math.floor(a);
+    const d = a - fl;
+    const r = Math.abs(d - 0.5) < 1e-9 ? (fl % 2 === 0 ? fl : fl + 1) : Math.round(a);
+    return s * r;
+  };
+  const getPos = (a, b) => positions.get(a + ":" + b) || 0;
+  const setPos = (a, b, v) => {
+    const rv = wpsRound(v);
+    positions.set(a + ":" + b, rv);
+    posLog.push(a + ":" + b + ":" + rv);
+    return rv;
+  };
   const tabStops = opts.noTabs ? null : {
     stops: [],
     get Count() { return this.stops.length; },
@@ -43,16 +63,19 @@ function makeEnv(opts = {}) {
     async Collapse() { log.push("collapse"); },
   };
   const mkRange = (a, b) => {
+    const isShape = b - a === 1 && shapeStarts.has(a);
     const r = {
       a, b, _t: "",
-      get Text() { return this._t; },
+      get Text() { return isShape ? "/" : this._t; },
+      InlineShapes: { get Count() { return isShape ? 1 : 0; } },
       set Text(v) {
         if (opts.rangeTextThrows) throw new Error("Text setter unsupported");
         this._t = v;
         log.push("rangeTextSet:" + v);
       },
       Font: {
-        Position: 0,
+        get Position() { return getPos(a, b); },
+        set Position(v) { setPos(a, b, v); },
         set Size(v) { fontLog.push([a, b, v]); },
         get Size() { return 0; },
       },
@@ -81,12 +104,19 @@ function makeEnv(opts = {}) {
       log.push("addPicture");
       if (opts.addThrows) throw new Error("AddPicture 失败");
       const start = state.pos;
+      shapeStarts.add(start);
       return {
         Width: 20,
         Height: 30,
-        Range: { Start: start, End: start + 1, Font: { Position: 0 } },
+        Range: {
+          Start: start, End: start + 1,
+          Font: {
+            get Position() { return getPos(start, start + 1); },
+            set Position(v) { setPos(start, start + 1, v); },
+          },
+        },
         async Select() { log.push("select-shape"); },
-        async Delete() { log.push("delete-shape"); },
+        async Delete() { log.push("delete-shape"); shapeStarts.delete(start); },
       };
     },
   };
@@ -95,7 +125,7 @@ function makeEnv(opts = {}) {
     ActiveDocument: doc,
     Selection: sel,
   };
-  return { app, doc, log, fontLog, state, tabStops, fmt, sel };
+  return { app, doc, log, fontLog, state, tabStops, fmt, sel, positions, posLog, shapeStarts };
 }
 
 function makeBridge(env) {
@@ -144,9 +174,10 @@ const baseF = {
     "addPicture",
     'rangeInsertAfter:"\\t(1)"',
   ], "调用序列: " + JSON.stringify(seq));
-  // 编号字号按公式字号设置（范围=图后 (1)）
+  // 编号字号按公式字号设置（范围=图后 (1)）；上移整磅：round(30/2 − 0.30×12) = 11pt（WPS 只存整磅）
   assert.deepEqual(env.fontLog, [[3, 6, 12]], "编号字号范围: " + JSON.stringify(env.fontLog));
-  console.log("1) 空段落行间编号：制表位(225.65 居中 / 451.30 右对齐) + tab + 图 + Range.InsertAfter(\\t(1)) + 字号");
+  assert.deepEqual(env.posLog, ["3:6:11"], "编号上移应写 11pt 整磅、图不做基线位移: " + JSON.stringify(env.posLog));
+  console.log("1) 空段落行间编号：制表位(225.65 居中 / 451.30 右对齐) + tab + 图(贴基线) + Range.InsertAfter(\\t(1)) + 字号 + 编号上移 11pt");
 }
 
 // 2) 段落非空 → 不改文档，回退图内编号
@@ -269,6 +300,30 @@ const baseF = {
   assert.equal(r.ok, true, "图已插入");
   assert.ok(r.warning && r.warning.includes("编号文字未写入") && r.warning.includes("RangeInsert") && r.warning.includes("Sel:"), "warning 应含原因: " + JSON.stringify(r));
   console.log("12) 两条路都失败：返回 warning 并带失败原因（方便用户反馈/排查）");
+}
+
+// 13) WPS 只存整磅：分式高 28.17pt → round(14.085−3.6)=10pt（不可写 10.5，否则 WPS 存 10 会被误判失败回滚）
+{
+  const env = makeEnv();
+  const bridge = makeBridge(env);
+  const r = await bridge.insertFormula({ ...baseF, heightPt: 28.17, belowBaselinePt: 11.21, numberTag: { text: "（12）", raw: "12", star: false } });
+  assert.equal(r.ok, true);
+  assert.deepEqual(env.posLog, ["3:7:10"], "28.17pt 图编号上移应为整磅 10: " + JSON.stringify(env.posLog));
+  console.log("13) 中文括号 4 字符 + 分式图高 28.17pt：编号上移写整磅 10pt（4 字符范围 3..7，不写 10.5）");
+}
+
+// 14) 替换外置编号公式：新图贴基线；图后编号文本重写后必须补设字号与上移（tail.Text 会清掉旧 w:position）
+{
+  const env = makeEnv();
+  const bridge = makeBridge(env);
+  await bridge._insertNumbered({ ...baseF });
+  assert.deepEqual(env.posLog, ["3:6:11"]);
+  bridge._syncTrailingNumber = async () => true;
+  const rr = await bridge.replaceFormula("wps-selection", { ...baseF, heightPt: 28.17, belowBaselinePt: 11.21, numberTag: { text: "(2)", raw: "2", star: false } });
+  assert.equal(rr.ok, true, "替换应成功: " + JSON.stringify(rr));
+  assert.equal(env.posLog[env.posLog.length - 1], "3:6:10", "替换后编号应按新图高重新上移 10pt: " + JSON.stringify(env.posLog));
+  assert.ok(env.posLog.every((x) => !x.startsWith("1:2:")), "外置编号公式图不应做基线位移: " + JSON.stringify(env.posLog));
+  console.log("14) 替换外置编号公式：新图不位移，编号按新图高重新上移 10pt");
 }
 
 console.log("NUMBER LAYOUT TEST PASSED");

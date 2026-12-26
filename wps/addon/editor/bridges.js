@@ -314,7 +314,9 @@
         } catch (e2) {}
       }
       const altTried = this._writeAlt(sh, encodeFormulaAlt({ latex: f.latex, fontSize: f.fontSize, display: f.display }));
-      await this._applyBaseline(sh, f, caret);
+      // 外置编号（numberTag）：公式图贴基线、不做基线位移；编号文本靠自身 Font.Position 上移居中，
+      // 与 CLI 输出口径一致（图 pos=0、编号上移≈图高/2 − 0.30×字号；1.6.10 起）
+      if (!f.numberTag) await this._applyBaseline(sh, f, caret);
       console.info("MathCraft: inserted shape, alt fields:", altTried.join(","));
       return sh;
     }
@@ -514,6 +516,65 @@
       return !!(para && this._hasNumberTabs(para, tw));
     }
 
+    /** 把外置编号段的公式图字符位移清零（图贴基线），返回读回的实际位移。
+     *  外置编号版式要求公式图 pos=0（与 CLI 一致），编号文本再靠自身 Font.Position 上移居中。 */
+    async _zeroShapePos(sh) {
+      const doc = this._activeDoc();
+      if (!doc || !sh) return 0;
+      let sa = NaN;
+      let cur = NaN;
+      try { sa = Number(sh.Range && sh.Range.Start); } catch (e) { sa = NaN; }
+      try { cur = Number(sh.Range.Font.Position); } catch (e) { cur = NaN; }
+      if (!isFinite(cur) && isFinite(sa)) {
+        try { cur = Number(doc.Range(sa, sa + 1).Font.Position); } catch (e) { cur = NaN; }
+      }
+      if (isFinite(sa) && sa >= 0 && !(isFinite(cur) && Math.abs(cur) < 0.01)) {
+        try {
+          doc.Range(sa, sa + 1).Font.Position = 0;
+          cur = Number(doc.Range(sa, sa + 1).Font.Position);
+        } catch (e) {}
+      }
+      return isFinite(cur) ? cur : 0;
+    }
+
+    /** 外置编号文本：设字号 + 按垂直中心上移。t0 = 编号首字符位置（图后 \t 之后）。
+     *  上移量 = 图高/2 + 图位移 − 0.30×字号。WPS 实测：Font.Position 只存整磅（10.5→10、11.5→12，.5 取偶），
+     *  所以这里必须传整数，读回按 ±0.51 容差校验；没落位逐字符重试，扩散到 tab/正文则回滚。 */
+    async _styleNumberRange(doc, t0, numText, f, imgPos) {
+      const len = String(numText || "").length;
+      if (!doc || !(len > 0) || !isFinite(t0) || t0 < 1) return false;
+      const size = Number(f && f.fontSize) || 12;
+      const hgt = Number(f && f.heightPt) || 0;
+      const shift = Math.round(hgt / 2 + (Number(imgPos) || 0) - 0.30 * size);
+      const readRange = () => {
+        try { return Number(doc.Range(t0, t0 + len).Font.Position); } catch (e) { return NaN; }
+      };
+      try { doc.Range(t0, t0 + len).Font.Size = size; } catch (e) {}
+      if (!isFinite(shift) || shift === 0) {
+        // 无需上移：替换旧公式时清掉可能残留的旧位移
+        try { doc.Range(t0, t0 + len).Font.Position = 0; } catch (e) {}
+        return true;
+      }
+      try { doc.Range(t0, t0 + len).Font.Position = shift; } catch (e) {}
+      let back = readRange();
+      if (!(isFinite(back) && Math.abs(back - shift) <= 0.51)) {
+        // 整段范围没落位时逐字符重试（编号通常 2–6 个字符）
+        for (let i = 0; i < len; i++) {
+          try { doc.Range(t0 + i, t0 + i + 1).Font.Position = shift; } catch (e) {}
+        }
+        back = readRange();
+      }
+      // 扩散探针：编号前的 tab 字符（t0-1）应保持 0
+      let tabPos = 0;
+      try { tabPos = Number(doc.Range(t0 - 1, t0).Font.Position) || 0; } catch (e) { tabPos = 0; }
+      if (isFinite(back) && Math.abs(back - shift) <= 0.51 && Math.abs(tabPos) <= 0.01) return true;
+      // 没生效或扩散到 tab：回滚编号位移（宁可不居中也不把文档弄乱）
+      try { doc.Range(t0, t0 + len).Font.Position = 0; } catch (e) {}
+      if (Math.abs(tabPos) > 0.01) { try { doc.Content.Font.Position = 0; } catch (e) {} }
+      console.warn("MathCraft: 编号垂直居中未生效（目标 " + shift + "pt，读回 " + back + "，tab " + tabPos + "）");
+      return false;
+    }
+
     /** 行间 + \tag 外置编号：空段落 → 设制表位、tab、插图、tab、编号文本（公式居中、编号右对齐页边距）。
      *  段落非空 / 宿主缺能力时返回 { fallbackInline: true }，由上层退回图内编号。 */
     async _insertNumbered(f) {
@@ -564,27 +625,9 @@
           try { if (typeof sel.TypeBackspace === "function") await sel.TypeBackspace(); } catch (e2) {}
           return { fallbackInline: true, message: e && e.message ? e.message : String(e) };
         }
-        // 校验图片基线位移确实生效（1.6.9）：TypeText("\t") 后 caret 可能过期导致 _applyBaseline 没命中；
-        // 用图形 Range 起点重试一次，并读取图片实际字符位移供编号垂直居中计算（宿主是否支持图片 position 都能对齐）
+        // 外置编号版式：公式图必须贴基线（pos=0，与 CLI number 一致）；若继承/残留了位移则清零
         let imgPos = 0;
-        try {
-          const wantPos = (Number(f.belowBaselinePt) || 0) >= 0.5 ? -Math.round(Number(f.belowBaselinePt)) : 0;
-          let cur = NaN;
-          let sa = NaN;
-          try { sa = Number(sh.Range && sh.Range.Start); } catch (e) { sa = NaN; }
-          try { cur = Number(sh.Range.Font.Position); } catch (e) { cur = NaN; }
-          if (!isFinite(cur) && isFinite(sa)) {
-            try { cur = Number(doc.Range(sa, sa + 1).Font.Position); } catch (e) { cur = NaN; }
-          }
-          if (wantPos !== 0 && !(isFinite(cur) && Math.abs(cur - wantPos) <= 0.4) && isFinite(sa) && sa >= 0) {
-            await this._applyBaseline(sh, f, sa);
-            try { cur = Number(sh.Range.Font.Position); } catch (e) { cur = NaN; }
-            if (!isFinite(cur)) {
-              try { cur = Number(doc.Range(sa, sa + 1).Font.Position); } catch (e) { cur = NaN; }
-            }
-          }
-          imgPos = isFinite(cur) ? cur : wantPos;
-        } catch (e) { imgPos = 0; }
+        try { imgPos = await this._zeroShapePos(sh); } catch (e) { imgPos = 0; }
         // 图后 tab + 编号文本（1.6.8）：优先用 Range.InsertAfter 直接写（不依赖 Selection.Collapse/Start，
         // WPS 12.1 里选中图后 Collapse/Start 取不到会把编号吞掉）；失败再用选中图→Collapse→TypeText 兜底
         const numText = String(f.numberTag.text || "");
@@ -612,25 +655,7 @@
             if (placed && numText) {
               // 编号字号 + 垂直居中（范围为图后的编号文本，跳过 \t）；失败不影响编号本身
               try {
-                const t0 = after + 1;
-                const rt = doc.Range(t0, t0 + numText.length);
-                try { rt.Font.Size = f.fontSize; } catch (e) {}
-                const hgt = Number(f.heightPt) || 0;
-                // 图片中心（相对文字基线）= 图高/2 + 图片实际字符位移；编号视觉中心约在基线上 0.30em
-                const shift = Math.round(((hgt / 2 + imgPos) - 0.30 * (Number(f.fontSize) || 12)) * 2) / 2;
-                if (isFinite(shift) && Math.abs(shift) >= 1.5) {
-                  const before = Number(rt.Font.Position);
-                  rt.Font.Position = shift;
-                  const back = Number(rt.Font.Position);
-                  // 扩散探针：编号前的 tab 字符（位置 t0-1）应保持 0
-                  let pv = 0;
-                  try { pv = Number(doc.Range(t0 - 1, t0).Font.Position) || 0; } catch (e) {}
-                  if (back !== shift || Math.abs(pv) > 0.01) {
-                    try { rt.Font.Position = isFinite(before) ? before : 0; } catch (e) {}
-                    if (Math.abs(pv) > 0.01) { try { doc.Content.Font.Position = 0; } catch (e) {} }
-                    console.warn("MathCraft: 编号垂直居中检测到扩散，已回滚字符位置");
-                  }
-                }
+                await this._styleNumberRange(doc, after + 1, numText, f, imgPos);
               } catch (e) { console.warn("MathCraft: 编号字号/垂直居中微调失败（不影响编号文本）", e); }
             }
           } else {
@@ -778,9 +803,22 @@
         try {
           if (this.editingShape && this.editingShape.Select) await this.editingShape.Select();
         } catch (e) {}
-        // 外置编号：同步图后的「\t编号」文本（编号改了才更新）
+        // 外置编号：同步图后的「\t编号」文本（编号改了才更新），并按新图高重新设字号/垂直居中
+        // （tail.Text 整体重写会丢掉编号 run 上的 w:position，这里必须补设）
         if (f && f.numberTag) {
-          try { await this._syncTrailingNumber(this.editingShape, String(f.numberTag.text || "")); } catch (e) {}
+          let synced = false;
+          try { synced = await this._syncTrailingNumber(this.editingShape, String(f.numberTag.text || "")); } catch (e) { synced = false; }
+          if (synced) {
+            try {
+              const doc = this._activeDoc();
+              const after = Number(this.editingShape && this.editingShape.Range && this.editingShape.Range.End);
+              if (doc && isFinite(after) && after > 0) {
+                let imgPos = 0;
+                try { imgPos = await this._zeroShapePos(this.editingShape); } catch (e) { imgPos = 0; }
+                await this._styleNumberRange(doc, after + 1, String(f.numberTag.text || ""), f, imgPos);
+              }
+            } catch (e) {}
+          }
         }
         return { ok: true, id: "wps-selection" };
       } catch (e) {
