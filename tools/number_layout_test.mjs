@@ -1,4 +1,4 @@
-// 行间外置编号（1.6.7）：假 WPS 验证制表位 / tab / 编号文本插入流程与回退条件
+// 行间外置编号：假 WPS 验证制表位 / tab / 编号文本插入流程与回退条件（1.6.7 起；1.6.8 改 Range.InsertAfter）
 // 运行：node tools/number_layout_test.mjs
 import fs from "node:fs";
 import vm from "node:vm";
@@ -9,8 +9,9 @@ const code = fs.readFileSync(new URL("../wps/addon/editor/bridges.js", import.me
 
 function makeEnv(opts = {}) {
   const log = [];
+  const fontLog = [];
   const state = { paraText: opts.paraText != null ? opts.paraText : "\r", pos: 0 };
-  let tailSetter = null;
+  let tailSetter = opts.tail || null;
   const tabStops = opts.noTabs ? null : {
     stops: [],
     get Count() { return this.stops.length; },
@@ -22,13 +23,14 @@ function makeEnv(opts = {}) {
   const para = {
     Format: fmt,
     ParagraphFormat: fmt,
-    Range: { get Text() { return state.paraText; }, get End() { return state.pos + 1; } },
+    Range: { get Text() { return state.paraText; }, Start: 0, get End() { return state.paraText.length; } },
   };
   const sel = {
     Range: { get Start() { return state.pos; }, get End() { return state.pos; }, Font: { Position: 0 } },
     Paragraphs: { Count: 1, Item: () => para },
     Font: { Size: 0 },
     async TypeText(txt) {
+      if (opts.typeTextThrowsAfterFirst && state.pos > 0) throw new Error("TypeText rejected");
       log.push("typeText:" + JSON.stringify(txt));
       state.paraText = state.paraText.slice(0, state.paraText.length - 1) + txt + "\r";
       state.pos += txt.length;
@@ -40,6 +42,29 @@ function makeEnv(opts = {}) {
     },
     async Collapse() { log.push("collapse"); },
   };
+  const mkRange = (a, b) => {
+    const r = {
+      a, b, _t: "",
+      get Text() { return this._t; },
+      set Text(v) {
+        if (opts.rangeTextThrows) throw new Error("Text setter unsupported");
+        this._t = v;
+        log.push("rangeTextSet:" + v);
+      },
+      Font: {
+        Position: 0,
+        set Size(v) { fontLog.push([a, b, v]); },
+        get Size() { return 0; },
+      },
+    };
+    if (!opts.noRangeInsert) {
+      r.InsertAfter = async (txt) => {
+        if (opts.insertAfterThrows) throw new Error("InsertAfter failed");
+        log.push("rangeInsertAfter:" + JSON.stringify(txt));
+      };
+    }
+    return r;
+  };
   const doc = {
     Name: "num.docx",
     FullName: "C:\\docs\\num.docx",
@@ -48,23 +73,21 @@ function makeEnv(opts = {}) {
     Content: { End: 999, Font: { Position: 0 } },
     Range(a, b) {
       if (tailSetter && a === 5 && b === 8) return tailSetter;
-      const r = { Text: "", a, b, Font: { Position: 0 } };
-      return r;
+      return mkRange(a, b);
     },
   };
-  tailSetter = opts.tail || null;
   doc.InlineShapes = {
     async AddPicture(opt) {
       log.push("addPicture");
       if (opts.addThrows) throw new Error("AddPicture 失败");
-      const sh = {
+      const start = state.pos;
+      return {
         Width: 20,
         Height: 30,
-        Range: { Font: { Position: 0 } },
+        Range: { Start: start, End: start + 1, Font: { Position: 0 } },
         async Select() { log.push("select-shape"); },
         async Delete() { log.push("delete-shape"); },
       };
-      return sh;
     },
   };
   const app = {
@@ -72,7 +95,7 @@ function makeEnv(opts = {}) {
     ActiveDocument: doc,
     Selection: sel,
   };
-  return { app, doc, log, state, tabStops, fmt, sel };
+  return { app, doc, log, fontLog, state, tabStops, fmt, sel };
 }
 
 function makeBridge(env) {
@@ -99,12 +122,13 @@ const baseF = {
   numberTag: { text: "(1)", raw: "1", star: false },
 };
 
-// 1) 空段落 + 行间编号 → 设制表位（居中在文本区中点、右对齐在右缘）、tab、插图、tab+编号
+// 1) 空段落 + 行间编号 → 制表位（居中/右对齐）+ tab + 图 + Range.InsertAfter 写 tab+编号
 {
   const env = makeEnv();
   const bridge = makeBridge(env);
   const r = await bridge.insertFormula({ ...baseF });
   assert.equal(r.ok, true, "应插入成功: " + JSON.stringify(r));
+  assert.equal(r.warning, undefined, "不应有 warning: " + JSON.stringify(r));
   const stops = env.tabStops.stops;
   assert.equal(stops.length, 2, "两个制表位");
   assert.equal(stops[0].Alignment, 1);
@@ -112,19 +136,17 @@ const baseF = {
   assert.equal(stops[1].Alignment, 2);
   assert.ok(Math.abs(stops[1].Position - (595.3 - 72 - 72)) < 0.01, "右对齐 tab 位置: " + stops[1].Position);
   assert.equal(env.fmt.Alignment, 0, "段落左对齐（让 tab 决定位置）");
-  const seq = env.log.filter((x) => x.startsWith("tabStop.add") || x.startsWith("typeText") || x === "addPicture");
+  const seq = env.log.filter((x) => x.startsWith("tabStop.add") || x.startsWith("typeText") || x === "addPicture" || x.startsWith("rangeInsertAfter"));
   assert.deepEqual(seq, [
     "tabStop.add:225.65:1",
     "tabStop.add:451.30:2",
     'typeText:"\\t"',
     "addPicture",
-    'typeText:"\\t(1)"',
+    'rangeInsertAfter:"\\t(1)"',
   ], "调用序列: " + JSON.stringify(seq));
-  assert.equal(env.sel.Font.Size, 12, "编号文本字号=公式字号");
-  // 元数据保留完整 \tag，便于再编辑/引用
-  const alt = env.doc.InlineShapes && env.log.includes("addPicture");
-  assert.ok(alt);
-  console.log("1) 空段落行间编号：制表位(225.65 居中 / 451.30 右对齐) + tab + 图 + tab(1) 序列正确");
+  // 编号字号按公式字号设置（范围=图后 (1)）
+  assert.deepEqual(env.fontLog, [[3, 6, 12]], "编号字号范围: " + JSON.stringify(env.fontLog));
+  console.log("1) 空段落行间编号：制表位(225.65 居中 / 451.30 右对齐) + tab + 图 + Range.InsertAfter(\\t(1)) + 字号");
 }
 
 // 2) 段落非空 → 不改文档，回退图内编号
@@ -141,7 +163,6 @@ const baseF = {
 // 3) 取不到页面宽度 → 回退
 {
   const env = makeEnv({ noPage: true });
-  // 也去掉 Sections 兜底
   env.doc.Sections = { Item: () => ({ PageSetup: {} }) };
   const bridge = makeBridge(env);
   const r = await bridge.insertFormula({ ...baseF });
@@ -204,12 +225,9 @@ const baseF = {
 
 // 9) 换图后同步图后编号文本
 {
-  const tail = { Text: "\t(1)", set Text(v) { this.Text = v; } };
-  // 用普通属性模拟可写 Text
-  const box = { _t: "\t(1)", get Text() { return this._t; }, set Text(v) { this._t = v; }, a: 5, b: 9, Font: { Position: 0 } };
+  const box = { _t: "\t(1)", get Text() { return this._t; }, set Text(v) { this._t = v; }, a: 5, b: 8, Font: { Position: 0 } };
   const env = makeEnv({ tail: box });
   const bridge = makeBridge(env);
-  // 选区在图后、编号文本前：End=5；段落 End = pos+1；构造 paraEnd = 9
   env.sel.Range = { Start: 5, End: 5, Font: { Position: 0 } };
   env.sel.Paragraphs = { Count: 1, Item: () => ({ Range: { Text: "\r", End: 9 } }) };
   const ok = await bridge._syncTrailingNumber({}, "(2)");
@@ -219,6 +237,38 @@ const baseF = {
   assert.equal(ok2, true);
   assert.equal(box.Text, "\t(2)");
   console.log("9) 换图后图尾编号文本同步为 \\t(2)（同编号幂等）");
+}
+
+// 10) 段落文本空白但跨度>1（有空格/残留）→ 不当作空段落，回退
+{
+  const env = makeEnv({ paraText: " \r" });
+  const bridge = makeBridge(env);
+  const r = await bridge.insertFormula({ ...baseF });
+  assert.equal(r.ok, false);
+  assert.equal(r.fallbackInline, true);
+  assert.equal(env.log.length, 0);
+  console.log("10) 文本空白但段落跨度>1：回退图内编号（只认真正空段落）");
+}
+
+// 11) Range.InsertAfter 失败（Text 设置也不可用）→ 兜底走 Selection.Collapse+TypeText 仍写入编号
+{
+  const env = makeEnv({ insertAfterThrows: true, rangeTextThrows: true });
+  const bridge = makeBridge(env);
+  const r = await bridge.insertFormula({ ...baseF });
+  assert.equal(r.ok, true, "应通过兜底成功: " + JSON.stringify(r));
+  assert.equal(r.warning, undefined, "兜底成功不应 warning: " + JSON.stringify(r));
+  assert.ok(env.log.includes('typeText:"\\t(1)"'), "兜底应 TypeText \\t(1): " + JSON.stringify(env.log));
+  console.log("11) Range.InsertAfter 失败：兜底 Selection.Collapse+TypeText 写入 \\t(1) 成功");
+}
+
+// 12) Range 与 Selection 两条路都失败 → 明确 warning（含原因），不再静默
+{
+  const env = makeEnv({ insertAfterThrows: true, rangeTextThrows: true, typeTextThrowsAfterFirst: true });
+  const bridge = makeBridge(env);
+  const r = await bridge.insertFormula({ ...baseF });
+  assert.equal(r.ok, true, "图已插入");
+  assert.ok(r.warning && r.warning.includes("编号文字未写入") && r.warning.includes("RangeInsert") && r.warning.includes("Sel:"), "warning 应含原因: " + JSON.stringify(r));
+  console.log("12) 两条路都失败：返回 warning 并带失败原因（方便用户反馈/排查）");
 }
 
 console.log("NUMBER LAYOUT TEST PASSED");

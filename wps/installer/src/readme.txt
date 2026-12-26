@@ -1,5 +1,11 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.6.7 · Windows 64 位 · 离线安装包
+版本 1.6.8 · Windows 64 位 · 离线安装包
+
+1.6.8 更新要点（面板行间编号写入修正）
+  · 修复 1.6.7 面板行间 + \tag{编号} 插入后只有公式图、图后编号没写出来的问题：
+    改用图后 Range.InsertAfter 直接写入「tab + 编号文本」（Selection 方式保留兜底），
+    编号字号与垂直居中同步改用该 Range；空段落判定同时核对文本与段落跨度；
+    写入失败会在面板上明确提示原因（不再静默）。
 
 1.6.7 更新要点（行间公式编号右对齐：公式居中、编号贴右边距）
   · 行间公式 + \tag{编号}：编号不再紧贴公式，而是独占一段的行间公式自动「外置编号」——
@@ -522,8 +528,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.6.7 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.7。
+  update --skip 1.6.8 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.6.8。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

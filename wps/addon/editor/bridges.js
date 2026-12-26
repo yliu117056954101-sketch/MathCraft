@@ -514,10 +514,19 @@
       if (!sel || !sel.Range) return { fallbackInline: true };
       const para = this._paraOfSelection(doc);
       if (!para) return { fallbackInline: true };
-      // 只在空段落（或无正文的段落）里整行排版，避免改写用户正文
-      let ptext = "";
-      try { ptext = String(para.Range.Text || ""); } catch (e) { return { fallbackInline: true }; }
-      if (ptext.replace(/[\r\n\f\v\u000b\u000c\x07]/g, "").trim() !== "") return { fallbackInline: true };
+      // 只在「真正的空段落」里整行排版，避免改写用户正文：
+      // Range.Text 必须只剩段落标记/空白，且段落跨度（End−Start）只能是段落标记本身的 1 个字符
+      let ptext = null;
+      try { ptext = String(para.Range.Text || ""); } catch (e) { ptext = null; }
+      let pspan = NaN;
+      try { pspan = Number(para.Range.End) - Number(para.Range.Start); } catch (e) { pspan = NaN; }
+      const textOk = ptext !== null ? ptext.replace(/[\r\n\f\v\u000b\u000c\x07]/g, "").trim() === "" : null;
+      const spanOk = isFinite(pspan) ? pspan <= 1 : null;
+      let isEmpty = false;
+      if (textOk !== null && spanOk !== null) isEmpty = textOk && spanOk;
+      else if (textOk !== null) isEmpty = textOk;
+      else if (spanOk !== null) isEmpty = spanOk;
+      if (!isEmpty) return { fallbackInline: true };
       const textW = this._textWidth(doc);
       if (!textW) return { fallbackInline: true };
       let pf = null;
@@ -545,40 +554,83 @@
           try { if (typeof sel.TypeBackspace === "function") await sel.TypeBackspace(); } catch (e2) {}
           return { fallbackInline: true, message: e && e.message ? e.message : String(e) };
         }
-        // 图后 tab + 编号文本
+        // 图后 tab + 编号文本（1.6.8）：优先用 Range.InsertAfter 直接写（不依赖 Selection.Collapse/Start，
+        // WPS 12.1 里选中图后 Collapse/Start 取不到会把编号吞掉）；失败再用选中图→Collapse→TypeText 兜底
+        const numText = String(f.numberTag.text || "");
+        const ins = "\t" + numText;
         let placed = false;
+        let errTxt = "";
         try {
-          await sh.Select();
-          const sel2 = this._activeSelection(doc);
-          if (sel2 && typeof sel2.Collapse === "function" && typeof sel2.TypeText === "function") {
-            await sel2.Collapse(0); // wdCollapseEnd：光标到图后
-            const start = Number(sel2.Start);
-            try { sel2.Font.Size = f.fontSize; } catch (e) {}
-            const numText = String(f.numberTag.text || "");
-            await sel2.TypeText("\t" + numText);
-            placed = true;
-            // 编号垂直居中：目标上移量 = 公式几何中点 − 编号文本视觉中点（约 0.30em）
+          const sr = sh && sh.Range;
+          const after = Number(sr && sr.End);
+          if (isFinite(after) && after > 0) {
             try {
-              const hgt = Number(f.heightPt) || 0, below = Number(f.belowBaselinePt) || 0;
-              const shift = Math.round(((hgt / 2 - below) - 0.30 * (Number(f.fontSize) || 12)) * 2) / 2;
-              if (isFinite(shift) && Math.abs(shift) >= 1.5 && isFinite(start) && start >= 0 && numText) {
-                const t0 = start + 1; // 跳过 \t
-                const rt = doc.Range(t0, t0 + numText.length);
-                const probe = doc.Range(start, start + 1);
-                rt.Font.Position = shift;
-                const back = Number(rt.Font.Position);
-                const pv = Number(probe.Font.Position);
-                if (!(back === shift && (isFinite(pv) ? pv === 0 : true))) throw new Error("position spread");
+              const tr = doc.Range(after, after);
+              if (tr && typeof tr.InsertAfter === "function") {
+                await tr.InsertAfter(ins);
+                placed = true;
+              } else if (tr) {
+                tr.Text = ins;
+                placed = true;
+              } else {
+                errTxt += "Range 不可用 ";
               }
             } catch (e) {
-              try { doc.Content.Font.Position = 0; } catch (e2) {}
-              console.warn("MathCraft: 编号垂直居中未生效，已回滚字符位置", e);
+              errTxt += "RangeInsert:" + (e && e.message ? e.message : e) + " ";
             }
+            if (placed && numText) {
+              // 编号字号 + 垂直居中（范围为图后的编号文本，跳过 \t）；失败不影响编号本身
+              try {
+                const t0 = after + 1;
+                const rt = doc.Range(t0, t0 + numText.length);
+                try { rt.Font.Size = f.fontSize; } catch (e) {}
+                const hgt = Number(f.heightPt) || 0, below = Number(f.belowBaselinePt) || 0;
+                const shift = Math.round(((hgt / 2 - below) - 0.30 * (Number(f.fontSize) || 12)) * 2) / 2;
+                if (isFinite(shift) && Math.abs(shift) >= 1.5) {
+                  const before = Number(rt.Font.Position);
+                  rt.Font.Position = shift;
+                  const back = Number(rt.Font.Position);
+                  // 扩散探针：编号前的 tab 字符（位置 t0-1）应保持 0
+                  let pv = 0;
+                  try { pv = Number(doc.Range(t0 - 1, t0).Font.Position) || 0; } catch (e) {}
+                  if (back !== shift || Math.abs(pv) > 0.01) {
+                    try { rt.Font.Position = isFinite(before) ? before : 0; } catch (e) {}
+                    if (Math.abs(pv) > 0.01) { try { doc.Content.Font.Position = 0; } catch (e) {} }
+                    console.warn("MathCraft: 编号垂直居中检测到扩散，已回滚字符位置");
+                  }
+                }
+              } catch (e) { console.warn("MathCraft: 编号字号/垂直居中微调失败（不影响编号文本）", e); }
+            }
+          } else {
+            errTxt += "ShapeRangeEnd 不可用 ";
           }
-        } catch (e) { placed = false; }
-        try { await sh.Select(); } catch (e) {}
+        } catch (e) {
+          errTxt += "Range:" + (e && e.message ? e.message : e) + " ";
+        }
+        if (!placed) {
+          // 兜底：选中图 → Collapse(0) → TypeText（不读 Selection.Start，先写文本再算位置）
+          try {
+            if (sh && sh.Select) await sh.Select();
+            const sel2 = this._activeSelection(doc);
+            if (sel2 && typeof sel2.Collapse === "function" && typeof sel2.TypeText === "function") {
+              await sel2.Collapse(0);
+              try { sel2.Font.Size = f.fontSize; } catch (e) {}
+              await sel2.TypeText(ins);
+              placed = true;
+            } else {
+              errTxt += "Selection 不可用 ";
+            }
+          } catch (e) {
+            errTxt += "Sel:" + (e && e.message ? e.message : e) + " ";
+          }
+        }
+        try { if (sh && sh.Select) await sh.Select(); } catch (e) {}
         this.editingShape = sh;
-        if (!placed) return { ok: true, id: "wps-selection", warning: "已插入公式，编号文字未写入，请在公式后手动补编号" };
+        if (!placed) {
+          const msg = "已插入公式，但编号文字未写入（" + (errTxt.trim() || "未知原因") + "）；请在公式后手动补编号，或把这段提示发我";
+          console.warn("MathCraft: " + msg);
+          return { ok: true, id: "wps-selection", warning: msg };
+        }
         return { ok: true, id: "wps-selection" };
       } finally {
         this._screenRestore(su);

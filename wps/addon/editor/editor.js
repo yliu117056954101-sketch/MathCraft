@@ -1111,8 +1111,13 @@
           }
         } catch (e) {}
         state.ignoreKey = null;
-        toast(wasEditing ? "已写入公式（更新）" : "已写入公式");
-        if (res.warning) setTimeout(() => toast(res.warning), 1800);
+        if (res.warning) {
+          // 写入成功但有警告（例如外置编号文字未写入）：错误条常驻，别只靠一闪而过的 toast
+          showError(res.warning, false);
+          setTimeout(() => toast(res.warning), 800);
+        } else {
+          toast(wasEditing ? "已写入公式（更新）" : "已写入公式");
+        }
         if (state.mock) renderMockDoc();
       } else {
         const m = (res && res.message) || "未知错误";
