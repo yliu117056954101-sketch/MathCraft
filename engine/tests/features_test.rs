@@ -214,3 +214,40 @@ fn render_smoke_all_new_commands() {
         let _ = parse_latex(&rt);
     }
 }
+
+#[test]
+fn mathrm_with_commands_and_scripts_renders_upright() {
+    // 1.8.1 回归：\mathrm 内含命令（\cdot 等）不再把 "\cdot" 当普通字符画出来
+    let font = Font::default_math();
+    let (its, lb) = items("\\mathrm{MN\\cdot m}", false);
+    assert!(!its.is_empty() && lb.width > 0.0, "\\mathrm{{MN\\cdot m}} 应有绘制项");
+    let gids: Vec<u16> = its
+        .iter()
+        .filter_map(|it| if let Item::Glyph { gid, .. } = it { Some(*gid) } else { None })
+        .collect();
+    let backslash = font.glyph('\\', false).map(|g| g.0);
+    assert!(!backslash.map_or(false, |b| gids.contains(&b)), "不应出现字面反斜杠字形");
+    let dot = font.glyph('⋅', false).unwrap().0;
+    assert!(gids.contains(&dot), "应画出 \\cdot 的 ⋅ 字形");
+    let m_up = font.glyph('m', false).unwrap().0;
+    assert!(gids.contains(&m_up), "\\mathrm 内字母应为正体 m");
+    // 回写不应出现 "\\cdotm"（被吞掉成普通字符）的迹象
+    let rt = to_latex(&parse_latex("\\mathrm{MN\\cdot m}"));
+    assert!(!rt.contains("\\cdotm"), "回写异常：{rt}");
+
+    // 2. \mathrm{m^2}：含上下标时按子表达式解析（base 正体 m + 上标 2）
+    let (its2, lb2) = items("\\mathrm{m^2}", false);
+    assert!(lb2.ascent > 0.0, "\\mathrm{{m^2}} 应有上标高度");
+    let gids2: Vec<u16> = its2
+        .iter()
+        .filter_map(|it| if let Item::Glyph { gid, .. } = it { Some(*gid) } else { None })
+        .collect();
+    assert!(gids2.contains(&m_up), "\\mathrm{{m^2}} 的 m 应为正体");
+    let two = font.glyph('2', false).unwrap().0;
+    assert!(gids2.contains(&two), "\\mathrm{{m^2}} 应含上标 2");
+
+    // 3. 旧行为不变：纯字母 \mathrm{d} 仍是 Upright 正体
+    let (its3, _) = items("\\mathrm{d}", false);
+    let Item::Glyph { gid, .. } = &its3[0] else { panic!("glyph") };
+    assert_eq!(*gid, font.glyph('d', false).unwrap().0);
+}

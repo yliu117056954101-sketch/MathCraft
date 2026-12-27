@@ -1,5 +1,12 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.8.0 · Windows 64 位 · 离线安装包
+版本 1.8.1 · Windows 64 位 · 离线安装包
+
+1.8.1 更新要点（修复 \mathrm 内含命令/上下标时的渲染）
+  · 修复 \mathrm{...} 里含命令或上下标时被当普通文本原样显示的问题：
+    如 \mathrm{MN\cdot m} 以前显示成 "MN\cdotm"，现在正确排出"MN·m"（字母保持正体、\cdot 正常成点乘号）；
+    \mathrm{m^2} 这类上下标写法也能正常渲染。
+  · 同时修正原始花括号组回放时命令名与后续字母粘连的问题（\cdot + m 曾被拼成 \cdotm 当未知命令）。
+  · 原有 \mathrm{abc}（纯字母）行为不变；其余功能与 1.8.0 相同。
 
 1.8.0 更新要点（mathcraft-cli 增加 MCP 子命令，标准接入 AI 客户端）
   · `mathcraft-cli.exe mcp` 是标准 MCP（Model Context Protocol）stdio server，无需另装 exe；
@@ -598,8 +605,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.8.0 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.0。
+  update --skip 1.8.1 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.1。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

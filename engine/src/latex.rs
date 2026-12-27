@@ -193,6 +193,10 @@ impl Parser {
                 Tok::Cmd(c) => {
                     s.push('\\');
                     s.push_str(&c);
+                    // 命令名后紧跟字母时必须留空格，否则原文回放会粘连（\cdot + m → "\cdotm" 被当成未知命令）
+                    if matches!(self.peek(), Some(Tok::Char(n)) if n.is_ascii_alphabetic()) {
+                        s.push(' ');
+                    }
                 }
                 _ => {}
             }
@@ -433,8 +437,16 @@ impl Parser {
                     self.next();
                     let s = self.parse_raw_group();
                     if cmd == "mathrm" {
-                        // 正体字母（\mathrm{abc}）：不能走 Sym（Sym 的字母默认斜体）
-                        Some(Node::Upright(s))
+                        // 正体字母（\mathrm{abc}）：不能走 Sym（Sym 的字母默认斜体）。
+                        // 若括号内含命令或上下标（如 \mathrm{MN\cdot m}、\mathrm{m^2}），按数学子表达式解析后
+                        // 再把字母换成正体（Text）；否则原实现会把 "\cdot" 当普通字符原样画出来。
+                        if s.contains('\\') || s.contains('^') || s.contains('_') {
+                            let mut sub = Parser::new(&s);
+                            let items = sub.parse_seq(false);
+                            Some(uprightize_mathrm(Node::Row(items)))
+                        } else {
+                            Some(Node::Upright(s))
+                        }
                     } else {
                         Some(Node::Text(s))
                     }
@@ -741,6 +753,90 @@ fn parse_color(name: &str) -> [u8; 3] {
         "white" => [255, 255, 255],
         "black" => [17, 20, 28],
         _ => [17, 20, 28],
+    }
+}
+
+
+/// \mathrm{...} 内含命令/上下标时的处理：把子表达式里的字母字形改成正体（Text），
+/// 运算符（如 \cdot 解析出的 "⋅"）保持 Sym 以保留二元运算符间距。
+fn uprightize_mathrm(node: Node) -> Node {
+    match node {
+        Node::Sym(s) => split_upright_sym(&s),
+        Node::Row(items) => Node::Row(items.into_iter().map(uprightize_mathrm).collect()),
+        Node::Frac { num, den } => Node::Frac { num: Box::new(uprightize_mathrm(*num)), den: Box::new(uprightize_mathrm(*den)) },
+        Node::Binom { num, den } => Node::Binom { num: Box::new(uprightize_mathrm(*num)), den: Box::new(uprightize_mathrm(*den)) },
+        Node::Arrow { base, above, below, left } => Node::Arrow {
+            base: Box::new(uprightize_mathrm(*base)),
+            above: above.map(|n| Box::new(uprightize_mathrm(*n))),
+            below: below.map(|n| Box::new(uprightize_mathrm(*n))),
+            left,
+        },
+        Node::Sqrt { radicand, degree } => Node::Sqrt {
+            radicand: Box::new(uprightize_mathrm(*radicand)),
+            degree: degree.map(|n| Box::new(uprightize_mathrm(*n))),
+        },
+        Node::Script { base, sub, sup } => Node::Script {
+            base: Box::new(uprightize_mathrm(*base)),
+            sub: sub.map(|n| Box::new(uprightize_mathrm(*n))),
+            sup: sup.map(|n| Box::new(uprightize_mathrm(*n))),
+        },
+        Node::Delim { left, right, inner } => Node::Delim { left, right, inner: Box::new(uprightize_mathrm(*inner)) },
+        Node::Accent { base, kind } => Node::Accent { base: Box::new(uprightize_mathrm(*base)), kind },
+        Node::Overline { base, under } => Node::Overline { base: Box::new(uprightize_mathrm(*base)), under },
+        Node::Brace { base, label, over } => Node::Brace {
+            base: Box::new(uprightize_mathrm(*base)),
+            label: label.map(|n| Box::new(uprightize_mathrm(*n))),
+            over,
+        },
+        Node::Prescript { base, sub, sup } => Node::Prescript {
+            base: Box::new(uprightize_mathrm(*base)),
+            sub: sub.map(|n| Box::new(uprightize_mathrm(*n))),
+            sup: sup.map(|n| Box::new(uprightize_mathrm(*n))),
+        },
+        Node::Matrix { rows, left, right, aligned, cases } => Node::Matrix {
+            rows: rows.into_iter().map(|r| r.into_iter().map(uprightize_mathrm).collect()).collect(),
+            left, right, aligned, cases,
+        },
+        Node::Fancy { variant, body } => Node::Fancy { variant, body: Box::new(uprightize_mathrm(*body)) },
+        Node::Stack { base, above, below } => Node::Stack {
+            base: Box::new(uprightize_mathrm(*base)),
+            above: above.map(|n| Box::new(uprightize_mathrm(*n))),
+            below: below.map(|n| Box::new(uprightize_mathrm(*n))),
+        },
+        Node::Boxed { base } => Node::Boxed { base: Box::new(uprightize_mathrm(*base)) },
+        Node::Phantom { base } => Node::Phantom { base: Box::new(uprightize_mathrm(*base)) },
+        Node::Color { color, body } => Node::Color { color, body: Box::new(uprightize_mathrm(*body)) },
+        Node::Multline { rows } => Node::Multline { rows: rows.into_iter().map(|r| r.into_iter().map(uprightize_mathrm).collect()).collect() },
+        Node::Tagged { body, tag, star } => Node::Tagged { body: Box::new(uprightize_mathrm(*body)), tag, star },
+        other => other,
+    }
+}
+
+/// 把 Sym 里的字母段变成正体 Text，数字/运算符段保持 Sym（保留二元运算符间距）。
+fn split_upright_sym(s: &str) -> Node {
+    let mut parts: Vec<Node> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_alpha = false;
+    for ch in s.chars() {
+        let alpha = ch.is_alphabetic();
+        if cur.is_empty() {
+            cur.push(ch);
+            cur_alpha = alpha;
+        } else if alpha == cur_alpha {
+            cur.push(ch);
+        } else {
+            parts.push(if cur_alpha { Node::Text(std::mem::take(&mut cur)) } else { Node::Sym(std::mem::take(&mut cur)) });
+            cur.push(ch);
+            cur_alpha = alpha;
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(if cur_alpha { Node::Text(cur) } else { Node::Sym(cur) });
+    }
+    match parts.len() {
+        0 => Node::Row(vec![]),
+        1 => parts.pop().unwrap(),
+        _ => Node::Row(parts),
     }
 }
 
