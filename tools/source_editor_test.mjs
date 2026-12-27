@@ -1,9 +1,9 @@
 // LaTeX 源码版编辑器（WASM 版）自动化冒烟：真实点击/键盘 + 截图（本地模拟文档模式）
-import { chromium } from 'file:///E:/_liuyang/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
+import { chromium } from 'file:///E:/_workspace/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
 import fs from 'fs';
 
 const EXE = 'C:/Users/yliu_/AppData/Local/ms-playwright/chromium-1234/chrome-win64/chrome.exe';
-const ROOT = 'E:/_liuyang/_workspace/MathCraft';
+const ROOT = 'E:/_workspace/_workspace/MathCraft';
 const OUT = ROOT + '/shots';
 fs.mkdirSync(OUT, { recursive: true });
 const URL = 'http://127.0.0.1:8812/taskpane.html?mock=1';

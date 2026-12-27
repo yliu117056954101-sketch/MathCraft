@@ -1,9 +1,9 @@
 // 管理界面 UI 测试（Playwright，静态服务 8812 + 拦截 /update/*、/diag、/sys/uninstall）
-import { chromium } from 'file:///E:/_liuyang/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
+import { chromium } from 'file:///E:/_workspace/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
 import fs from 'fs';
 
 const EXE = 'C:/Users/yliu_/AppData/Local/ms-playwright/chromium-1234/chrome-win64/chrome.exe';
-const ROOT = 'E:/_liuyang/_workspace/MathCraft';
+const ROOT = 'E:/_workspace/_workspace/MathCraft';
 const OUT = ROOT + '/shots';
 fs.mkdirSync(OUT, { recursive: true });
 const PAGE_URL = 'http://127.0.0.1:8812/manage.html';

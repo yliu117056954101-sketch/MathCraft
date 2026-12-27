@@ -1,10 +1,10 @@
 // 源码编辑器增强（1.6.3）：语法高亮 / 括号配对 / 命令补全 / 错误定位 —— Playwright 冒烟
 // 运行前需在 wps/addon 起静态服务：python -m http.server 8812 --bind 127.0.0.1
-import { chromium } from 'file:///E:/_liuyang/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
+import { chromium } from 'file:///E:/_workspace/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
 import fs from 'fs';
 
 const EXE = 'C:/Users/yliu_/AppData/Local/ms-playwright/chromium-1234/chrome-win64/chrome.exe';
-const OUT = 'E:/_liuyang/_workspace/MathCraft/shots';
+const OUT = 'E:/_workspace/_workspace/MathCraft/shots';
 fs.mkdirSync(OUT, { recursive: true });
 const fail = (m) => { console.error('FAIL: ' + m); process.exit(1); };
 

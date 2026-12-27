@@ -5,7 +5,7 @@ from PIL import ImageGrab
 
 u = ctypes.windll.user32
 u.SetProcessDPIAware()
-SHOTS = r"E:/_liuyang/_workspace/MathCraft/shots"
+SHOTS = r"E:/_workspace/_workspace/MathCraft/shots"
 
 
 def enum_windows():

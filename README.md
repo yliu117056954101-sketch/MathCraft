@@ -156,7 +156,7 @@ node mcp_test.mjs               # MCP stdio 服务（1.8.0）：initialize/tools
 MCP 测试需先 `cargo build --offline -p mathcraft-cli`（或设置 `MATHCRAFT_CLI` 指向已构建的 exe）。
 
 真机验证：`tools/wpsgui.py` 提供窗口定位/点击/截图辅助，配合 `os.startfile` 打开测试文档
-（如 `E:\_liuyang\_workspace\wc_formula_test\inline\wps_test.docx`），在 WPS 里点「MathCraft」选项卡 →
+（如 `E:\_workspace\_workspace\wc_formula_test\inline\wps_test.docx`），在 WPS 里点「MathCraft」选项卡 →
 「插入/编辑公式」。
 
 ## 桌面管理端：托盘 + 管理界面 + 快捷方式（1.5.0 起）

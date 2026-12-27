@@ -1,9 +1,9 @@
 // 更新面板 UI 测试（Playwright，mock 文档模式 + 拦截 /update/* 模拟服务）
-import { chromium } from 'file:///E:/_liuyang/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
+import { chromium } from 'file:///E:/_workspace/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
 import fs from 'fs';
 
 const EXE = 'C:/Users/yliu_/AppData/Local/ms-playwright/chromium-1234/chrome-win64/chrome.exe';
-const ROOT = 'E:/_liuyang/_workspace/MathCraft';
+const ROOT = 'E:/_workspace/_workspace/MathCraft';
 const OUT = ROOT + '/shots';
 fs.mkdirSync(OUT, { recursive: true });
 const PAGE_URL = 'http://127.0.0.1:8812/taskpane.html?mock=1';

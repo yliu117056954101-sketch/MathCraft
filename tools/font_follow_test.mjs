@@ -8,7 +8,7 @@
 //   6) 无文档/无选区 → null
 import fs from 'node:fs';
 
-const SRC = 'E:/_liuyang/_workspace/MathCraft/wps/addon/editor/bridges.js';
+const SRC = 'E:/_workspace/_workspace/MathCraft/wps/addon/editor/bridges.js';
 const fn = new Function('window', fs.readFileSync(SRC, 'utf8'));
 const win = {};
 fn(win);

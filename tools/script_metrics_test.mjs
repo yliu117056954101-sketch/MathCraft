@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const ROOT = 'E:/_liuyang/_workspace/MathCraft';
+const ROOT = 'E:/_workspace/_workspace/MathCraft';
 const CANDIDATES = [
   process.env.MATHCRAFT_CLI,
   path.join(ROOT, 'target/release/mathcraft-cli.exe'),

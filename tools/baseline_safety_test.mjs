@@ -8,7 +8,7 @@
 //   6) 整篇全变成 lower（Content 读回不是混合值）也能识别为扩散并回滚。
 import fs from 'fs';
 
-const SRC = 'E:/_liuyang/_workspace/MathCraft/wps/addon/editor/bridges.js';
+const SRC = 'E:/_workspace/_workspace/MathCraft/wps/addon/editor/bridges.js';
 const fn = new Function('window', fs.readFileSync(SRC, 'utf8'));
 const win = {};
 fn(win);

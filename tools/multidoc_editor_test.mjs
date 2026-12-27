@@ -2,11 +2,11 @@
 // 验证 editor.js + bridges.js 在同一 WPS 窗口切多个文档标签时：
 //  1) 轮询载入的是当前活动文档的公式；2) 切到别的文档后点确定不会写错文档（给出提示）；
 //  3) 没有活动文档时给出明确报错；4) 切回原文档后仍能原地替换且只写原文档。
-import { chromium } from 'file:///E:/_liuyang/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
+import { chromium } from 'file:///E:/_workspace/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
 import fs from 'fs';
 
 const EXE = 'C:/Users/yliu_/AppData/Local/ms-playwright/chromium-1234/chrome-win64/chrome.exe';
-const ROOT = 'E:/_liuyang/_workspace/MathCraft';
+const ROOT = 'E:/_workspace/_workspace/MathCraft';
 const OUT = ROOT + '/shots';
 fs.mkdirSync(OUT, { recursive: true });
 const URL = 'http://127.0.0.1:8812/taskpane.html';

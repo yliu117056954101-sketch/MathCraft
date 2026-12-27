@@ -1,10 +1,10 @@
 // 顶栏标题回归测试：窄窗格下版本徽标不能被截掉，完整标题走 tooltip
 // 运行前需在 wps/addon 起静态服务：python -m http.server 8812 --bind 127.0.0.1
-import { chromium } from 'file:///E:/_liuyang/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
+import { chromium } from 'file:///E:/_workspace/_workspace/formula-editor/node_modules/playwright-core/index.mjs';
 import fs from 'fs';
 
 const EXE = 'C:/Users/yliu_/AppData/Local/ms-playwright/chromium-1234/chrome-win64/chrome.exe';
-const ROOT = 'E:/_liuyang/_workspace/MathCraft';
+const ROOT = 'E:/_workspace/_workspace/MathCraft';
 const OUT = ROOT + '/shots';
 fs.mkdirSync(OUT, { recursive: true });
 const URL = 'http://127.0.0.1:8812/taskpane.html?mock=1';
