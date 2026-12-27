@@ -937,7 +937,9 @@ fn stretchy_delim(ch: &str, target_h: f32, axis: f32, font: &Font, sz: f32, colo
 fn layout_matrix(rows: &[Vec<Node>], left: &str, right: &str, aligned: bool, cases: bool, font: &Font, style: Style) -> LayoutBox {
     let c = &font.consts;
     let sz = style.size;
-    let cell_style = Style { display: false, size: sz, cramped: false, ..style };
+    // aligned/align/split 等「对齐环境」在行间公式里沿用外层 display 风格（否则 frac/求和号会缩成行内尺寸，
+    // 与正文其它行间公式不一致）；矩阵（pmatrix 等）/ cases 仍按行内尺寸排。
+    let cell_style = Style { display: aligned && style.display, size: sz, cramped: false, ..style };
     let cells: Vec<Vec<LayoutBox>> = rows
         .iter()
         .map(|r| r.iter().map(|n| layout(n, font, cell_style)).collect())

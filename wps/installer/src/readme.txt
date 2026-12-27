@@ -1,5 +1,11 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.8.1 · Windows 64 位 · 离线安装包
+版本 1.8.2 · Windows 64 位 · 离线安装包
+
+1.8.2 更新要点（aligned 多行公式的字号一致性）
+  · 修复行间公式里 aligned/align/split 等对齐环境把分式、求和号排成行内小尺寸的问题：
+    现在行间公式中的多行对齐式与普通行间公式一样按行间尺寸排（分式更大、求和号不缩），
+    折行后的长公式与未折行的公式大小一致；矩阵（pmatrix 等）与 cases 不受影响。
+  · 其余功能与 1.8.1 相同。
 
 1.8.1 更新要点（修复 \mathrm 内含命令/上下标时的渲染）
   · 修复 \mathrm{...} 里含命令或上下标时被当普通文本原样显示的问题：
@@ -605,8 +611,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.8.1 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.1。
+  update --skip 1.8.2 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.2。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

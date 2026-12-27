@@ -82,3 +82,26 @@ fn aligned_multi_column_groups() {
     assert!(gap23 < 0.2, "组内列间距应很小: {gap23}");
     assert!(gap12 > gap01 * 3.0 && gap12 > gap23 * 3.0);
 }
+
+#[test]
+fn aligned_cells_keep_display_style_in_display_math() {
+    // 1.8.2 回归：行间公式里的 aligned 单元格沿用 display 风格（分式/求和号不再缩成行内尺寸），
+    // 否则折行后的公式比未折行的同类公式小一号；pmatrix/cases 仍是行内尺寸。
+    let font = Font::default_math();
+    let aligned = parse_latex("\\begin{aligned} a &= \\frac{1}{2} \\end{aligned}");
+    let disp = layout(&aligned, &font, Style::root(true));
+    let text = layout(&aligned, &font, Style { display: false, ..Style::root(true) });
+    assert!(
+        disp.ascent > text.ascent + 0.3,
+        "行间 aligned 的分式应比行内版高：display ascent {} vs text {}",
+        disp.ascent, text.ascent
+    );
+    // 行内（display=false）里 aligned 仍按行内尺寸
+    let inline = layout(&aligned, &font, Style::root(false));
+    assert!((inline.ascent - text.ascent).abs() < 1e-3, "行内 aligned 应保持行内尺寸");
+    // 普通矩阵不受影响：行间 pmatrix 里的分式仍按行内尺寸（与 display=false 同高）
+    let mat = parse_latex("\\begin{pmatrix} \\frac{1}{2} \\end{pmatrix}");
+    let mdisp = layout(&mat, &font, Style::root(true));
+    let mtext = layout(&mat, &font, Style { display: false, ..Style::root(true) });
+    assert!((mdisp.ascent - mtext.ascent).abs() < 1e-3, "pmatrix 单元格应保持行内尺寸");
+}
