@@ -1,5 +1,21 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.8.3 · Windows 64 位 · 离线安装包
+版本 1.8.4 · Windows 64 位 · 离线安装包
+
+1.8.4 更新要点（转义花括号/张量符号、未知命令诊断、docx 矢量 SVG 写入）
+  · 修复 \{ \} 被当成字面文本输出的问题：现与标准 LaTeX 一致，输出花括号本身（\{ \} 以及
+    \lbrace \rbrace \lbrack \rbrack \vert \Vert 等具名定界符普通位置都支持）。
+  · 新增 30+ 常见符号：\otimes \bigotimes \oplus \bigoplus \ominus \odot \bigodot \oslash
+    \boxtimes \boxplus \boxminus \boxdot \ltimes \rtimes \bowtie \wedge \vee \neg \top \star
+    \vdash \models \therefore \because \cong \simeq \asymp \ll \gg \prec \succ \preceq \succeq
+    \supset \supseteq \subsetneq \supsetneq \ni 等。
+  · 未知命令不再静默：mathcraft-cli render / insert / replace 的 JSON 增加 warnings 与
+    unknownCommands（redraw / retex / tex2formula 增加逐条 warnings）；\text{中文} 给出
+    「字体不支持」告警（中文仍不显示）。画面仍按字面文本出图（兼容旧图），脚本可据此拦截。
+  · mathcraft-cli 新增 --vector（insert / replace / redraw / retex / tex2formula）：公式同时写入
+    SVG 矢量图（asvg:svgBlip）与 PNG 兜底图；Word 2016+ 等支持 SVG 的软件按矢量显示，导出 PDF
+    不再被降采样发虚，旧版/不认 SVG 的软件回退 PNG；redraw --vector 可把已有公式整篇换成矢量图。
+  · 修复 [Content_Types].xml 缺 Default 时插到 XML 声明后导致 docx 包非法的问题。
+  · 其余功能与 1.8.3 相同。
 
 1.8.3 更新要点（行内公式默认墨色改为纯黑，\color{black} 生效）
   · 公式默认笔画色由 #11141C 改为纯黑 #000000，行内公式与 Word/WPS 正文纯黑并排不再显浅
@@ -618,8 +634,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.8.3 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.3。
+  update --skip 1.8.4 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.4。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

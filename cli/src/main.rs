@@ -28,7 +28,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.8.3";
+const VERSION: &str = "1.8.4";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -101,17 +101,20 @@ fn print_help() {
 
 用法：
   mathcraft-cli list    --docx FILE    （每个公式含 display/positionHalfPt/positionOk，末尾 baseline 汇总）
-  mathcraft-cli insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display] [--no-baseline]
+  mathcraft-cli insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display] [--no-baseline] [--vector]
                         [--at end | --after "文字" | --para N | --cell R,C]
   mathcraft-cli replace --docx IN (--out OUT | --in-place) --latex NEW
-                        (--index N | --match "旧LaTeX") [--size 12] [--display | --inline] [--no-baseline]
+                        (--index N | --match "旧LaTeX") [--size 12] [--display | --inline] [--no-baseline] [--vector]
   mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display] [--svg] [--max-width EM]
                             --svg 输出矢量 SVG 到 --out；--max-width（em）对行间公式自动断行（优先断在关系符/二元运算符后）
-  mathcraft-cli redraw  --docx FILE (--out OUT.docx | --in-place) [--size N | --delta D] [--dry-run] [--no-baseline]
-                            批量重绘文档里所有公式（换字号/用当前引擎重排）；渲染失败的公式保留原图并列入 skipped（回退）
-  mathcraft-cli retex   --docx FILE (--out OUT.docx | --in-place) --find A --replace B [--dry-run]
+                            JSON 含 warnings（告警文字）与 unknownCommands（未识别命令，如 "\foo"）；
+                            未知命令仍按字面文本出图（兼容旧图），脚本可据此拦截
+  mathcraft-cli redraw  --docx FILE (--out OUT.docx | --in-place) [--size N | --delta D] [--dry-run] [--no-baseline] [--vector]
+                            批量重绘文档里所有公式（换字号/用当前引擎重排）；渲染失败的公式保留原图并列入 skipped（回退）；
+                            --vector 时写入 SVG（a:blip 内 asvg:svgBlip）+ PNG 兜底，可把既有公式批量换成矢量图
+  mathcraft-cli retex   --docx FILE (--out OUT.docx | --in-place) --find A --replace B [--dry-run] [--vector]
                             对全文公式的 LaTeX 做字面替换并重绘受影响公式（渲染失败保留原公式并列入 skipped）
-  mathcraft-cli tex2formula --docx FILE (--out OUT.docx | --in-place) [--size 12] [--dry-run]
+  mathcraft-cli tex2formula --docx FILE (--out OUT.docx | --in-place) [--size 12] [--dry-run] [--vector]
                             扫描正文文本里的 LaTeX 定界符（$…$ / $$…$$ / \(…\) / \[…\]）批量转成公式图片（同一 run 内）
   mathcraft-cli number  --docx FILE (--out OUT.docx | --in-place) [--style continuous|chapter|section] [--sep .] [--start N]
                             [--paren en|zh] [--force] [--update-refs] [--dry-run]
@@ -166,6 +169,12 @@ fn print_help() {
   · 写入 PNG 内嵌在 word/media/，alt 写 formula:v1:<base64 JSON>；公式图片所在 run 按基线深度写
     w:position（行内与正文对齐；行间让同段手写编号等文字与公式基线对齐），之后在 WPS 里单击公式仍可编辑。
     --no-baseline：不写 w:position（公式底部贴基线、略高；用于个别排版异常环境）。
+  · --vector：公式同时写入 word/media/imageN.svg（asvg:svgBlip 矢量）与同名 PNG 兜底；
+    Word 2016+ 等支持 SVG 的阅读器用矢量显示（导出 PDF 不再被降采样发虚），不认 SVG 的旧版回退 PNG。
+    insert/replace/redraw/retex/tex2formula 均支持；redraw --vector 可把已有 PNG 公式整篇换成矢量图。
+  · 诊断：render/insert/replace 的 JSON 返回 warnings / unknownCommands；redraw/retex/tex2formula
+    另给 warnings 列表（含 index/latex）。未知命令仍按字面文本出图（兼容旧图），但不再静默。
+    转义花括号等（反斜杠转义）按字面字符输出，不再出现反斜杠。
   · fix-baseline：修复被旧版（≤1.4.1）编辑器误伤的行内基线残留——删除正文文字 run 与段落标记
     (w:pPr/w:rPr) 上被错写的 w:position，并按公式实际深度改正每个公式 run 的 w:position
     （行内/行间都写；无基线偏移时清掉）。建议先 --out 输出副本核对，再替换原文件。
@@ -250,6 +259,10 @@ struct Rendered {
     height_pt: f32,
     below_pt: f32,
     pos_half_pt: i64,
+    /// 解析告警（未知命令、字体不支持的文本字符等），让人/脚本能拦住“静默字面输出”
+    warnings: Vec<String>,
+    /// 未识别的 LaTeX 命令（形如 `\foo`）
+    unknown_commands: Vec<String>,
 }
 
 fn render_node_formula(node: &eqx::ast::Node, size: f32, display: bool) -> Result<Rendered, String> {
@@ -280,6 +293,8 @@ fn render_node_formula(node: &eqx::ast::Node, size: f32, display: bool) -> Resul
         height_pt,
         below_pt,
         pos_half_pt,
+        warnings: Vec::new(),
+        unknown_commands: Vec::new(),
     })
 }
 
@@ -287,8 +302,11 @@ fn render_formula(latex: &str, size: f32, display: bool) -> Result<Rendered, Str
     if latex.trim().is_empty() {
         return Err("LaTeX 不能为空".into());
     }
-    let node = eqx::latex::parse_latex(latex);
-    render_node_formula(&node, size, display)
+    let (node, diag) = eqx::latex::parse_latex_checked(latex);
+    let mut r = render_node_formula(&node, size, display)?;
+    r.warnings = diag.warnings;
+    r.unknown_commands = diag.unknown_commands;
+    Ok(r)
 }
 
 /// 按 --max-width（em）对行间公式自动断行后再渲染；max_width 为空/≤0/非行间时按原公式渲染
@@ -296,15 +314,18 @@ fn render_formula_opt_wrap(latex: &str, size: f32, display: bool, max_width: Opt
     if latex.trim().is_empty() {
         return Err("LaTeX 不能为空".into());
     }
-    let node = eqx::latex::parse_latex(latex);
-    match max_width {
+    let (node, diag) = eqx::latex::parse_latex_checked(latex);
+    let mut r = match max_width {
         Some(mw) if display && mw > 0.0 => {
             let font = Font::shared_math();
             let wrapped = eqx::layout::wrap_display(&node, font, mw);
-            render_node_formula(&wrapped, size, display)
+            render_node_formula(&wrapped, size, display)?
         }
-        _ => render_node_formula(&node, size, display),
-    }
+        _ => render_node_formula(&node, size, display)?,
+    };
+    r.warnings = diag.warnings;
+    r.unknown_commands = diag.unknown_commands;
+    Ok(r)
 }
 
 fn crc32(data: &[u8]) -> u32 {
@@ -943,9 +964,9 @@ impl Ctx {
         } else {
             self.rels.push_str(&rel);
         }
-        // 确保 [Content_Types].xml 有 png 默认类型
+        // 确保 [Content_Types].xml 有 png 默认类型（插在 <Types ...> 开标签之后，不能插到 XML 声明后）
         if !self.ct.contains("Extension=\"png\"") && self.ct.contains("<Types") {
-            if let Some(gt) = self.ct.find('>') {
+            if let Some(gt) = self.ct.find("<Types").and_then(|tp| self.ct[tp..].find('>').map(|o| tp + o)) {
                 self.ct.insert_str(
                     gt + 1,
                     "<Default Extension=\"png\" ContentType=\"image/png\"/>",
@@ -953,6 +974,59 @@ impl Ctx {
             }
         }
         (rid, media)
+    }
+
+    /// 同时写入矢量 SVG 与 PNG 兜底图（Word 2016+/WPS 走 asvg:svgBlip，旧版/导出不认时回退 PNG）。
+    /// 返回 (png_rid, png_media, svg_rid, svg_media)。
+    fn alloc_vector(&mut self, png: &[u8], svg: &str) -> (String, String, String, String) {
+        let mut num = 0u32;
+        loop {
+            let cand = self.media_next;
+            self.media_next += 1;
+            let p_path = format!("word/media/image{}.png", cand);
+            let s_path = format!("word/media/image{}.svg", cand);
+            if self.docx.get(&p_path).is_none() && self.docx.get(&s_path).is_none() {
+                self.docx.set(&p_path, png.to_vec());
+                self.docx.set(&s_path, svg.as_bytes().to_vec());
+                num = cand;
+                break;
+            }
+        }
+        let png_media = format!("image{}.png", num);
+        let svg_media = format!("image{}.svg", num);
+        let png_rid = self.add_image_rel(&png_media);
+        let svg_rid = self.add_image_rel(&svg_media);
+        // 确保 [Content_Types].xml 有 png / svg 默认类型
+        for (ext, ctype) in [("png", "image/png"), ("svg", "image/svg+xml")] {
+            let key = format!("Extension=\"{}\"", ext);
+            if !self.ct.contains(&key) && self.ct.contains("<Types") {
+                if let Some(gt) = self.ct.find("<Types").and_then(|tp| self.ct[tp..].find('>').map(|o| tp + o)) {
+                    self.ct.insert_str(
+                        gt + 1,
+                        &format!("<Default Extension=\"{}\" ContentType=\"{}\"/>", ext, ctype),
+                    );
+                }
+            }
+        }
+        (png_rid, png_media, svg_rid, svg_media)
+    }
+
+    fn add_image_rel(&mut self, media: &str) -> String {
+        let rid = format!("rId{}", self.rel_next);
+        self.rel_next += 1;
+        let rel = format!(
+            "<Relationship Id=\"{}\" Type=\"{}\" Target=\"media/{}\"/>",
+            rid, REL_IMAGE, media
+        );
+        if let Some(p) = self.rels.rfind("</Relationships>") {
+            self.rels.insert_str(p, &rel);
+        } else if let Some(p) = self.rels.rfind("/>") {
+            let repl = format!(">{}</Relationships>", rel);
+            self.rels.replace_range(p..p + 2, &repl);
+        } else {
+            self.rels.push_str(&rel);
+        }
+        rid
     }
 
     fn next_docpr(&mut self) -> u64 {
@@ -1032,12 +1106,26 @@ impl Ctx {
 // ---------------- 生成 drawing 的 run XML ----------------
 
 fn build_run_xml(rid: &str, docpr_id: u64, r: &Rendered, alt: &str) -> String {
+    build_run_xml_ex(rid, None, docpr_id, r, alt)
+}
+
+/// 生成公式 drawing 的 run XML；`svg_rid` 有值时在 a:blip 内追加 asvg:svgBlip 扩展
+/// （Word 2016+ / 支持 SVG 的阅读器优先用矢量图；PNG 作为兜底图与旧版兼容）。
+fn build_run_xml_ex(rid: &str, svg_rid: Option<&str>, docpr_id: u64, r: &Rendered, alt: &str) -> String {
     let cx = (r.width_pt as f64 * EMU_PER_PT).round() as i64;
     let cy = (r.height_pt as f64 * EMU_PER_PT).round() as i64;
     let rpr = if r.pos_half_pt != 0 {
         format!("<w:rPr><w:position w:val=\"{}\"/></w:rPr>", r.pos_half_pt)
     } else {
         String::new()
+    };
+    let blip = match svg_rid {
+        Some(s) => format!(
+            "<a:blip r:embed=\"{rid}\"><a:extLst><a:ext uri=\"{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}\">\
+<asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"{s}\"/>\
+</a:ext></a:extLst></a:blip>"
+        ),
+        None => format!("<a:blip r:embed=\"{rid}\"/>"),
     };
     format!(
         "<w:r>{rpr}<w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
@@ -1046,7 +1134,7 @@ fn build_run_xml(rid: &str, docpr_id: u64, r: &Rendered, alt: &str) -> String {
 <wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>\
 <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
 <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"formula.png\" descr=\"{alt}\" title=\"{alt}\"/>\
-<pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+<pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>{blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
 <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
 <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
         rpr = rpr,
@@ -1054,8 +1142,16 @@ fn build_run_xml(rid: &str, docpr_id: u64, r: &Rendered, alt: &str) -> String {
         cy = cy,
         id = docpr_id,
         alt = alt,
-        rid = rid
+        blip = blip
     )
+}
+
+/// 从旧公式 run 里找出 svgBlip 的 r:embed（如果有），用于替换后释放旧矢量关系
+fn svg_rid_in_run(xml: &str, run_start: usize, run_end: usize) -> Option<String> {
+    let run = xml.get(run_start..run_end)?;
+    let p = find_from(run, 0, "<asvg:svgBlip")?;
+    let te = tag_end(run.as_bytes(), p + 1)?;
+    attr_of_tag(&run[p..=te], "r:embed").map(|s| s.to_string())
 }
 
 // ---------------- 位置计算 ----------------
@@ -1811,6 +1907,8 @@ struct SvgRendered {
     width_pt: f32,
     height_pt: f32,
     below_pt: f32,
+    warnings: Vec<String>,
+    unknown_commands: Vec<String>,
 }
 
 fn render_node_svg_out(node: &eqx::ast::Node, size: f32, display: bool) -> Result<SvgRendered, String> {
@@ -1826,6 +1924,8 @@ fn render_node_svg_out(node: &eqx::ast::Node, size: f32, display: bool) -> Resul
         width_pt,
         height_pt,
         below_pt,
+        warnings: Vec::new(),
+        unknown_commands: Vec::new(),
     })
 }
 
@@ -1833,15 +1933,18 @@ fn render_formula_svg(latex: &str, size: f32, display: bool, max_width: Option<f
     if latex.trim().is_empty() {
         return Err("LaTeX 不能为空".into());
     }
-    let node = eqx::latex::parse_latex(latex);
-    match max_width {
+    let (node, diag) = eqx::latex::parse_latex_checked(latex);
+    let mut r = match max_width {
         Some(mw) if display && mw > 0.0 => {
             let font = Font::shared_math();
             let wrapped = eqx::layout::wrap_display(&node, font, mw);
-            render_node_svg_out(&wrapped, size, display)
+            render_node_svg_out(&wrapped, size, display)?
         }
-        _ => render_node_svg_out(&node, size, display),
-    }
+        _ => render_node_svg_out(&node, size, display)?,
+    };
+    r.warnings = diag.warnings;
+    r.unknown_commands = diag.unknown_commands;
+    Ok(r)
 }
 
 fn cmd_render(a: &Args) -> Result<Value, String> {
@@ -1876,6 +1979,8 @@ fn cmd_render(a: &Args) -> Result<Value, String> {
             "heightPt": round2(s.height_pt),
             "belowBaselinePt": round2(s.below_pt),
             "svgBytes": s.svg.len(),
+            "warnings": s.warnings,
+            "unknownCommands": s.unknown_commands,
         }));
     }
     let r = render_formula_opt_wrap(latex, size, display, max_width)?;
@@ -1901,6 +2006,8 @@ fn cmd_render(a: &Args) -> Result<Value, String> {
         "belowBaselinePt": round2(r.below_pt),
         "positionHalfPt": r.pos_half_pt,
         "pngBytes": r.png.len(),
+        "warnings": r.warnings,
+        "unknownCommands": r.unknown_commands,
     }))
 }
 
@@ -1970,14 +2077,29 @@ fn cmd_insert(a: &Args) -> Result<Value, String> {
     let anchor = parse_anchor(a)?;
     let input = Path::new(docx_in);
     let mut ctx = Ctx::load(input)?;
+    let vector = a.has("vector");
     let mut r = render_formula(latex, size, display)?;
     if a.has("no-baseline") {
         r.pos_half_pt = 0;
     }
-    let (rid, media) = ctx.alloc_image(&r.png);
+    let svg = if vector {
+        Some(render_formula_svg(latex, size, display, None)?.svg)
+    } else {
+        None
+    };
+    let (rid, media, svg_rid, svg_bytes) = match &svg {
+        Some(s) => {
+            let (prid, pmedia, srid, _smedia) = ctx.alloc_vector(&r.png, s);
+            (prid, pmedia, Some(srid), Some(s.len()))
+        }
+        None => {
+            let (prid, pmedia) = ctx.alloc_image(&r.png);
+            (prid, pmedia, None, None)
+        }
+    };
     let id = ctx.next_docpr();
     let alt = encode_alt(latex, size as i64, display);
-    let run = build_run_xml(&rid, id, &r, &alt);
+    let run = build_run_xml_ex(&rid, svg_rid.as_deref(), id, &r, &alt);
 
     let xml = &mut ctx.doc_xml;
     let paras = scan_paragraphs(xml);
@@ -2072,6 +2194,11 @@ fn cmd_insert(a: &Args) -> Result<Value, String> {
         "relationship": rid,
         "docPrId": id,
         "formulaCount": formulas,
+        "vector": vector,
+        "svgRelationship": svg_rid,
+        "svgBytes": svg_bytes,
+        "warnings": r.warnings,
+        "unknownCommands": r.unknown_commands,
     }))
 }
 
@@ -2115,18 +2242,37 @@ fn cmd_replace(a: &Args) -> Result<Value, String> {
     } else {
         h.display
     };
+    let vector = a.has("vector");
     let mut r = render_formula(new_latex, size, display)?;
     if a.has("no-baseline") {
         r.pos_half_pt = 0;
     }
-    let (rid, media) = ctx.alloc_image(&r.png);
+    let svg = if vector {
+        Some(render_formula_svg(new_latex, size, display, None)?.svg)
+    } else {
+        None
+    };
+    let (rid, media, svg_rid, svg_bytes) = match &svg {
+        Some(s) => {
+            let (prid, pmedia, srid, _smedia) = ctx.alloc_vector(&r.png, s);
+            (prid, pmedia, Some(srid), Some(s.len()))
+        }
+        None => {
+            let (prid, pmedia) = ctx.alloc_image(&r.png);
+            (prid, pmedia, None, None)
+        }
+    };
     let id = ctx.next_docpr();
     let alt = encode_alt(new_latex, size as i64, display);
-    let new_run = build_run_xml(&rid, id, &r, &alt);
+    let new_run = build_run_xml_ex(&rid, svg_rid.as_deref(), id, &r, &alt);
     let old_rid = h.rid.clone().unwrap_or_default();
+    let old_svg_rid = svg_rid_in_run(&ctx.doc_xml, h.run_start, h.run_end).unwrap_or_default();
     let (rs, re) = (h.run_start, h.run_end);
     ctx.doc_xml.replace_range(rs..re, &new_run);
     ctx.release_rid_if_unused(&old_rid);
+    if !old_svg_rid.is_empty() {
+        ctx.release_rid_if_unused(&old_svg_rid);
+    }
     let written = ctx.save(input, out.map(Path::new), in_place)?;
     let count = scan_formulas(&ctx.doc_xml).len();
     Ok(json!({
@@ -2146,6 +2292,11 @@ fn cmd_replace(a: &Args) -> Result<Value, String> {
         "docPrId": id,
         "releasedRelationship": old_rid,
         "formulaCount": count,
+        "vector": vector,
+        "svgRelationship": svg_rid,
+        "svgBytes": svg_bytes,
+        "warnings": r.warnings,
+        "unknownCommands": r.unknown_commands,
     }))
 }
 
@@ -2182,8 +2333,10 @@ fn cmd_batch_redraw(a: &Args) -> Result<Value, String> {
     if total == 0 {
         return Ok(json!({"ok": true, "action": "redraw", "total": 0, "redrawn": 0, "skipped": [], "skippedCount": 0, "dryRun": dry_run}));
     }
-    let mut plan: Vec<Option<Rendered>> = (0..total).map(|_| None).collect();
+    let vector = a.has("vector");
+    let mut plan: Vec<Option<(Rendered, Option<String>)>> = (0..total).map(|_| None).collect();
     let mut skipped: Vec<Value> = Vec::new();
+    let mut warned: Vec<Value> = Vec::new();
     let mut new_sizes: Vec<i64> = Vec::with_capacity(total);
     for (i, h) in hits.iter().enumerate() {
         let ns = match size_opt {
@@ -2205,7 +2358,21 @@ fn cmd_batch_redraw(a: &Args) -> Result<Value, String> {
                 if a.has("no-baseline") || numbered_para {
                     r.pos_half_pt = 0;
                 }
-                plan[i] = Some(r);
+                if !r.warnings.is_empty() || !r.unknown_commands.is_empty() {
+                    warned.push(json!({"index": i, "latex": h.latex, "warnings": r.warnings.clone(), "unknownCommands": r.unknown_commands.clone()}));
+                }
+                let svg = if vector {
+                    match render_formula_svg(&render_latex, ns as f32, h.display, None) {
+                        Ok(s) => Some(s.svg),
+                        Err(e) => {
+                            skipped.push(json!({"index": i, "latex": h.latex, "error": e}));
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                plan[i] = Some((r, svg));
             }
             Err(e) => skipped.push(json!({"index": i, "latex": h.latex, "error": e})),
         }
@@ -2214,16 +2381,30 @@ fn cmd_batch_redraw(a: &Args) -> Result<Value, String> {
     if !dry_run {
         // 逆序替换，前面公式的字节偏移保持有效
         for i in (0..total).rev() {
-            let Some(r) = plan[i].take() else { continue };
+            let Some((r, svg)) = plan[i].take() else { continue };
             let h = &hits[i];
             let ns = new_sizes[i];
-            let (rid, _media) = ctx.alloc_image(&r.png);
+            let (rid, pdf_media, svg_rid) = match &svg {
+                Some(s) => {
+                    let (prid, pmedia, srid, _) = ctx.alloc_vector(&r.png, s);
+                    (prid, pmedia, Some(srid))
+                }
+                None => {
+                    let (prid, pmedia) = ctx.alloc_image(&r.png);
+                    (prid, pmedia, None)
+                }
+            };
+            let _ = pdf_media;
             let id = ctx.next_docpr();
             let alt = encode_alt(&h.latex, ns, h.display);
-            let new_run = build_run_xml(&rid, id, &r, &alt);
+            let new_run = build_run_xml_ex(&rid, svg_rid.as_deref(), id, &r, &alt);
             let old_rid = h.rid.clone().unwrap_or_default();
+            let old_svg_rid = svg_rid_in_run(&ctx.doc_xml, h.run_start, h.run_end).unwrap_or_default();
             ctx.doc_xml.replace_range(h.run_start..h.run_end, &new_run);
             ctx.release_rid_if_unused(&old_rid);
+            if !old_svg_rid.is_empty() {
+                ctx.release_rid_if_unused(&old_svg_rid);
+            }
             redrawn += 1;
         }
     } else {
@@ -2245,6 +2426,9 @@ fn cmd_batch_redraw(a: &Args) -> Result<Value, String> {
         "skipped": skipped,
         "size": size_opt.map(|v| v as i64),
         "delta": delta,
+        "vector": vector,
+        "warnings": warned,
+        "warningsCount": warned.len(),
         "formulaCount": if dry_run { total } else { scan_formulas(&ctx.doc_xml).len() },
     }))
 }
@@ -2262,10 +2446,12 @@ fn cmd_batch_retex(a: &Args) -> Result<Value, String> {
     }
     let input = Path::new(docx_in);
     let mut ctx = Ctx::load(input)?;
+    let vector = a.has("vector");
     let hits = scan_formulas(&ctx.doc_xml);
     let total = hits.len();
-    let mut plan: Vec<Option<(String, Rendered)>> = (0..total).map(|_| None).collect();
+    let mut plan: Vec<Option<(String, Rendered, Option<String>)>> = (0..total).map(|_| None).collect();
     let mut skipped: Vec<Value> = Vec::new();
+    let mut warned: Vec<Value> = Vec::new();
     let mut matched = 0usize;
     for (i, h) in hits.iter().enumerate() {
         if !h.latex.contains(find) {
@@ -2284,7 +2470,21 @@ fn cmd_batch_retex(a: &Args) -> Result<Value, String> {
                 if hit_in_numbered_paragraph(&ctx.doc_xml, h) {
                     r.pos_half_pt = 0;
                 }
-                plan[i] = Some((new_latex, r));
+                if !r.warnings.is_empty() || !r.unknown_commands.is_empty() {
+                    warned.push(json!({"index": i, "latex": new_latex, "warnings": r.warnings.clone(), "unknownCommands": r.unknown_commands.clone()}));
+                }
+                let svg = if vector {
+                    match render_formula_svg(&render_latex, h.size.clamp(5, 96) as f32, h.display, None) {
+                        Ok(s) => Some(s.svg),
+                        Err(e) => {
+                            skipped.push(json!({"index": i, "latex": h.latex, "newLatex": new_latex, "error": e}));
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                plan[i] = Some((new_latex, r, svg));
             }
             Err(e) => skipped.push(json!({"index": i, "latex": h.latex, "newLatex": new_latex, "error": e})),
         }
@@ -2292,15 +2492,28 @@ fn cmd_batch_retex(a: &Args) -> Result<Value, String> {
     let mut replaced = 0usize;
     if !dry_run {
         for i in (0..total).rev() {
-            let Some((new_latex, r)) = plan[i].take() else { continue };
+            let Some((new_latex, r, svg)) = plan[i].take() else { continue };
             let h = &hits[i];
-            let (rid, _media) = ctx.alloc_image(&r.png);
+            let (rid, _media, svg_rid) = match &svg {
+                Some(s) => {
+                    let (prid, pmedia, srid, _) = ctx.alloc_vector(&r.png, s);
+                    (prid, pmedia, Some(srid))
+                }
+                None => {
+                    let (prid, pmedia) = ctx.alloc_image(&r.png);
+                    (prid, pmedia, None)
+                }
+            };
             let id = ctx.next_docpr();
             let alt = encode_alt(&new_latex, h.size.clamp(5, 96), h.display);
-            let new_run = build_run_xml(&rid, id, &r, &alt);
+            let new_run = build_run_xml_ex(&rid, svg_rid.as_deref(), id, &r, &alt);
             let old_rid = h.rid.clone().unwrap_or_default();
+            let old_svg_rid = svg_rid_in_run(&ctx.doc_xml, h.run_start, h.run_end).unwrap_or_default();
             ctx.doc_xml.replace_range(h.run_start..h.run_end, &new_run);
             ctx.release_rid_if_unused(&old_rid);
+            if !old_svg_rid.is_empty() {
+                ctx.release_rid_if_unused(&old_svg_rid);
+            }
             replaced += 1;
         }
     } else {
@@ -2323,6 +2536,9 @@ fn cmd_batch_retex(a: &Args) -> Result<Value, String> {
         "skipped": skipped,
         "find": find,
         "replace": repl,
+        "vector": vector,
+        "warnings": warned,
+        "warningsCount": warned.len(),
         "formulaCount": if dry_run { total } else { scan_formulas(&ctx.doc_xml).len() },
     }))
 }
@@ -2474,6 +2690,8 @@ fn cmd_tex2formula(a: &Args) -> Result<Value, String> {
     let mut converted = 0usize;
     let mut segments_total = 0usize;
     let mut skipped: Vec<Value> = Vec::new();
+    let mut warned: Vec<Value> = Vec::new();
+    let vector = a.has("vector");
     let mut replacements: Vec<(usize, usize, String)> = Vec::new();
     for ed in &edits {
         let mut xml = String::new();
@@ -2503,13 +2721,36 @@ fn cmd_tex2formula(a: &Args) -> Result<Value, String> {
                             ));
                         }
                     }
-                    let (rid, _media) = ctx.alloc_image(&r.png);
+                    let svg = if vector {
+                        match render_formula_svg(&latex, size, *display, None) {
+                            Ok(s) => Some(s.svg),
+                            Err(err) => {
+                                skipped.push(json!({"latex": raw_latex, "error": err}));
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let (rid, _media, svg_rid) = match &svg {
+                        Some(s) => {
+                            let (prid, pmedia, srid, _) = ctx.alloc_vector(&r.png, s);
+                            (prid, pmedia, Some(srid))
+                        }
+                        None => {
+                            let (prid, pmedia) = ctx.alloc_image(&r.png);
+                            (prid, pmedia, None)
+                        }
+                    };
                     let id = ctx.next_docpr();
                     let alt = encode_alt(&latex, size as i64, *display);
                     if a.has("no-baseline") {
                         r.pos_half_pt = 0;
                     }
-                    xml.push_str(&build_run_xml(&rid, id, &r, &alt));
+                    if !r.warnings.is_empty() || !r.unknown_commands.is_empty() {
+                        warned.push(json!({"latex": latex, "warnings": r.warnings.clone(), "unknownCommands": r.unknown_commands.clone()}));
+                    }
+                    xml.push_str(&build_run_xml_ex(&rid, svg_rid.as_deref(), id, &r, &alt));
                     pos = *e;
                     emitted_formula = true;
                     converted += 1;
@@ -2552,6 +2793,9 @@ fn cmd_tex2formula(a: &Args) -> Result<Value, String> {
         "skippedCount": skipped.len(),
         "skipped": skipped,
         "size": size as i64,
+        "vector": vector,
+        "warnings": warned,
+        "warningsCount": warned.len(),
         "formulaCount": scan_formulas(&ctx.doc_xml).len(),
     }))
 }
@@ -4014,6 +4258,8 @@ mod tests {
             height_pt: 12.46,
             below_pt: 3.5,
             pos_half_pt: -6,
+            warnings: vec![],
+            unknown_commands: vec![],
         };
         let alt = encode_alt("C_1", 12, false);
         let run = build_run_xml("rId9", 7, &r, &alt);
@@ -4240,13 +4486,59 @@ mod tests {
     fn number_position_half_pt_centers_on_formula() {
         // 图不位移方案：上移 = 图高/2 − 0.30×字号（12pt → 3.6pt）
         // 分式 rac{dx}{dy} 高 28.17pt：14.085 − 3.6 = 10.485pt → 20.97 → 21 半磅
-        let frac = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 28.17, below_pt: 11.21, pos_half_pt: 0 };
+        let frac = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 28.17, below_pt: 11.21, pos_half_pt: 0, warnings: vec![], unknown_commands: vec![] };
         assert_eq!(number_position_half_pt(&frac, 12.0), 21);
         // 小公式 x=a+b 高 10.33pt：5.165 − 3.6 = 1.565pt → 3 半磅
-        let flat = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 10.33, below_pt: 1.51, pos_half_pt: 0 };
+        let flat = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 10.33, below_pt: 1.51, pos_half_pt: 0, warnings: vec![], unknown_commands: vec![] };
         assert_eq!(number_position_half_pt(&flat, 12.0), 3);
         // 很扁的公式（上移很小）取 0
-        let tiny = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 6.0, below_pt: 1.0, pos_half_pt: 0 };
+        let tiny = Rendered { png: vec![], width_px: 0, height_px: 0, width_pt: 10.0, height_pt: 6.0, below_pt: 1.0, pos_half_pt: 0, warnings: vec![], unknown_commands: vec![] };
         assert_eq!(number_position_half_pt(&tiny, 12.0), 0);
+    }
+
+    #[test]
+    fn vector_run_embeds_svg_blip_and_content_types_after_types_tag() {
+        let r = Rendered {
+            png: vec![],
+            width_px: 100,
+            height_px: 50,
+            width_pt: 20.0,
+            height_pt: 10.0,
+            below_pt: 2.0,
+            pos_half_pt: 0,
+            warnings: vec![],
+            unknown_commands: vec![],
+        };
+        let alt = encode_alt("a\\otimes b", 12, false);
+        // 1) run XML 带 asvg:svgBlip 扩展，PNG 仍是 r:embed 兜底
+        let plain = build_run_xml("rId1", 1, &r, &alt);
+        assert!(!plain.contains("svgBlip"));
+        let vecrun = build_run_xml_ex("rId1", Some("rId2"), 2, &r, &alt);
+        assert!(vecrun.contains(r#"<a:blip r:embed="rId1"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">"#), "{vecrun}");
+        assert!(vecrun.contains(r#"<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId2"/>"#));
+        assert!(vecrun.ends_with("</w:r>"));
+        // 2) [Content_Types].xml 没有 png/svg Default 时，必须插到 <Types ...> 之后，而不是 XML 声明 ?> 后
+        let mut ctx = Ctx {
+            docx: Docx { entries: vec![] },
+            doc_xml: String::new(),
+            rels: r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#.into(),
+            ct: "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"></Types>".into(),
+            docpr_next: 1,
+            rel_next: 1,
+            media_next: 1,
+        };
+        let (png_rid, png_media, svg_rid, svg_media) = ctx.alloc_vector(b"PNGDATA", "<svg/>");
+        assert_eq!(png_media, "image1.png");
+        assert_eq!(svg_media, "image1.svg");
+        assert_ne!(png_rid, svg_rid);
+        let types_pos = ctx.ct.find("<Types ").unwrap();
+        let png_pos = ctx.ct.find("<Default Extension=\"png\"").unwrap();
+        let svg_pos = ctx.ct.find("<Default Extension=\"svg\"").unwrap();
+        assert!(png_pos > types_pos && svg_pos > types_pos, "Default 必须在 <Types> 内: {}", ctx.ct);
+        assert!(!ctx.ct.contains("?><Default"), "不能插在 XML 声明后: {}", ctx.ct);
+        assert!(ctx.rels.contains(&format!("Target=\"media/{}\"", png_media)));
+        assert!(ctx.rels.contains(&format!("Target=\"media/{}\"", svg_media)));
+        assert!(ctx.docx.get("word/media/image1.png").is_some());
+        assert!(ctx.docx.get("word/media/image1.svg").is_some());
     }
 }

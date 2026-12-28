@@ -4,6 +4,14 @@
 
 use crate::ast::Node;
 
+/// 解析诊断（1.8.4 起）：未知命令与字体不支持的文本字符不再完全静默。
+/// `unknown_commands` 记形如 `\foo` 的命令名，`warnings` 给人看的一行提示。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParseDiag {
+    pub unknown_commands: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
     Cmd(String),
@@ -57,11 +65,39 @@ fn tokenize(src: &str) -> Vec<Tok> {
 pub struct Parser {
     toks: Vec<Tok>,
     pos: usize,
+    diag: ParseDiag,
 }
 
 impl Parser {
     pub fn new(src: &str) -> Self {
-        Parser { toks: tokenize(src), pos: 0 }
+        Parser { toks: tokenize(src), pos: 0, diag: ParseDiag::default() }
+    }
+
+    fn note_unknown(&mut self, cmd: &str) {
+        let name = format!("\\{cmd}");
+        if !self.diag.unknown_commands.contains(&name) {
+            self.diag.warnings.push(format!("未知命令 {name}：已按字面文本输出"));
+            self.diag.unknown_commands.push(name);
+        }
+    }
+
+    /// \text{...} 等正体文本里出现中文字符时给告警（字体无 CJK 字形，会显示成空白）
+    fn note_unsupported_text(&mut self, cmd: &str, s: &str) {
+        let bad: String = {
+            let mut seen = Vec::new();
+            for c in s.chars() {
+                let in_cjk = matches!(c as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF);
+                if in_cjk && !seen.contains(&c) {
+                    seen.push(c);
+                }
+            }
+            seen.into_iter().collect()
+        };
+        if !bad.is_empty() {
+            self.diag.warnings.push(format!(
+                "\\{cmd}{{{s}}} 含当前数学字体不支持的字符「{bad}」：会显示为空白"
+            ));
+        }
     }
 
     fn peek(&self) -> Option<&Tok> {
@@ -443,11 +479,22 @@ impl Parser {
                         if s.contains('\\') || s.contains('^') || s.contains('_') {
                             let mut sub = Parser::new(&s);
                             let items = sub.parse_seq(false);
+                            for u in sub.diag.unknown_commands {
+                                if !self.diag.unknown_commands.contains(&u) {
+                                    self.diag.unknown_commands.push(u);
+                                }
+                            }
+                            for w in sub.diag.warnings {
+                                if !self.diag.warnings.contains(&w) {
+                                    self.diag.warnings.push(w);
+                                }
+                            }
                             Some(uprightize_mathrm(Node::Row(items)))
                         } else {
                             Some(Node::Upright(s))
                         }
                     } else {
+                        self.note_unsupported_text(cmd, &s);
                         Some(Node::Text(s))
                     }
                 } else {
@@ -543,6 +590,15 @@ impl Parser {
                 None
             }
             "," => Some(Node::Space(3.0 / 18.0)),
+            // 转义字符：\{ \} 输出花括号本身（不是字面反斜杠），其余为 LaTeX 常见转义
+            "{" => Some(Node::Sym("{".into())),
+            "}" => Some(Node::Sym("}".into())),
+            "%" => Some(Node::Sym("%".into())),
+            "$" => Some(Node::Sym("$".into())),
+            "&" => Some(Node::Sym("&".into())),
+            "#" => Some(Node::Sym("#".into())),
+            "_" => Some(Node::Sym("_".into())),
+            "backslash" => Some(Node::Sym("\\".into())),
             ":" | ">" => Some(Node::Space(4.0 / 18.0)),
             ";" => Some(Node::Space(5.0 / 18.0)),
             "!" => Some(Node::Space(-3.0 / 18.0)),
@@ -570,7 +626,8 @@ impl Parser {
                 if let Some(s) = command_symbol(cmd) {
                     return Some(Node::Sym(s.to_string()));
                 }
-                // 未知命令：按正体文本输出命令名，便于发现缺项
+                // 未知命令：保留字面文本（兼容旧图），但写入诊断供 CLI/调用方拦截
+                self.note_unknown(cmd);
                 Some(Node::Upright(format!("\\{cmd}")))
             }
         }
@@ -676,7 +733,41 @@ fn command_symbol(cmd: &str) -> Option<&'static str> {
         "approx" => "≈",
         "equiv" => "≡",
         "sim" => "∼",
+        "cong" => "≅",
+        "simeq" => "≃",
+        "asymp" => "≍",
         "propto" => "∝",
+        "ll" => "≪",
+        "gg" => "≫",
+        "prec" => "≺",
+        "succ" => "≻",
+        "preceq" => "⪯",
+        "succeq" => "⪰",
+        // 二元运算（1.8.4：张量积/直和/圈运算等）
+        "otimes" => "⊗",
+        "bigotimes" => "⨂",
+        "oplus" => "⊕",
+        "bigoplus" => "⨁",
+        "ominus" => "⊖",
+        "odot" => "⊙",
+        "bigodot" => "⨀",
+        "oslash" => "⊘",
+        "boxtimes" => "⊠",
+        "boxplus" => "⊞",
+        "boxminus" => "⊟",
+        "boxdot" => "⊡",
+        "ltimes" => "⋉",
+        "rtimes" => "⋊",
+        "bowtie" => "⋈",
+        "wedge" | "land" => "∧",
+        "vee" | "lor" => "∨",
+        "neg" | "lnot" => "¬",
+        "top" => "⊤",
+        "star" => "⋆",
+        "vdash" => "⊢",
+        "models" => "⊨",
+        "therefore" => "∴",
+        "because" => "∵",
         "infty" => "∞",
         "partial" => "∂",
         "nabla" => "∇",
@@ -708,6 +799,13 @@ fn command_symbol(cmd: &str) -> Option<&'static str> {
         "mid" => "∣",
         "langle" => "⟨",
         "rangle" => "⟩",
+        // 花括号/方括号/竖线的“有名字的”命令（与 \{ \} \| 等价，普通位置可用；\left..\right 之外）
+        "lbrace" => "{",
+        "rbrace" => "}",
+        "lbrack" => "[",
+        "rbrack" => "]",
+        "vert" | "|" => "|",
+        "Vert" => "‖",
         // 大运算符
         "sum" => "∑",
         "prod" => "∏",
@@ -840,18 +938,25 @@ fn split_upright_sym(s: &str) -> Node {
     }
 }
 
-/// 把 LaTeX 解析为 AST；遇到无法识别的命令不报错，而是原样作为正体文本保留。
+/// 把 LaTeX 解析为 AST，并返回诊断（未知命令 / 字体不支持的文本字符）。
+/// 遇到无法识别的命令仍不报错（保持旧图兼容），但会记入 `diag.unknown_commands` 与 `diag.warnings`。
 /// 顶层出现 \tag{...} / \tag*{...} 时摘出并包裹整条公式为 Node::Tagged（编号渲染在右侧）。
-pub fn parse_latex(src: &str) -> Node {
+pub fn parse_latex_checked(src: &str) -> (Node, ParseDiag) {
     let toks = tokenize(src);
     let (toks2, tag) = take_top_level_tag(toks);
-    let mut p = Parser { toks: toks2, pos: 0 };
+    let mut p = Parser { toks: toks2, pos: 0, diag: ParseDiag::default() };
     let items = p.parse_seq(false);
     let body = Node::Row(items);
-    match tag {
+    let node = match tag {
         Some((t, star)) => Node::Tagged { body: Box::new(body), tag: t, star },
         None => body,
-    }
+    };
+    (node, p.diag)
+}
+
+/// 把 LaTeX 解析为 AST（不返回诊断的旧接口，行为兼容）。
+pub fn parse_latex(src: &str) -> Node {
+    parse_latex_checked(src).0
 }
 
 /// 从 token 流中摘出顶层 \tag / \tag*{文本}（跳过花括号与 \begin..\end 环境内部）

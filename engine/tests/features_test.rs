@@ -221,6 +221,58 @@ fn render_smoke_all_new_commands() {
 }
 
 #[test]
+fn escaped_braces_render_as_braces_and_report_diagnostics() {
+    use eqx::latex::parse_latex_checked;
+    // 1.8.4：\{ \} 输出花括号本身，不再按字面反斜杠文本输出
+    let (node, diag) = parse_latex_checked("\\{ a \\}");
+    assert!(diag.unknown_commands.is_empty() && diag.warnings.is_empty(), "转义花括号不应告警: {:?}", diag);
+    let (its, lb) = items("\\{ a \\}", false);
+    let font = Font::default_math();
+    let backslash = font.glyph('\\', false).map(|g| g.0);
+    let gids: Vec<u16> = its.iter().filter_map(|it| if let Item::Glyph { gid, .. } = it { Some(*gid) } else { None }).collect();
+    assert!(!backslash.map_or(false, |b| gids.contains(&b)), "不应出现字面反斜杠字形");
+    let lbrace = font.glyph('{', false).unwrap().0;
+    let rbrace = font.glyph('}', false).unwrap().0;
+    assert!(gids.contains(&lbrace) && gids.contains(&rbrace), "应画出花括号字形");
+    assert!(lb.width > 0.5, "宽度应正常: {}", lb.width);
+    // 具名定界符命令（\{ \} 的等价别名）也应可用且不告警
+    for src in ["\\lbrace a \\rbrace", "\\lbrack a \\rbrack", "\\vert x \\Vert"] {
+        let (_, d) = parse_latex_checked(src);
+        assert!(d.unknown_commands.is_empty(), "{src} 不应告警: {:?}", d);
+    }
+    // 无空格的 `\{a\}` 与普通字面宽不同（旧行为 35.38pt / 849px，现 19.38pt / 465px @12pt）
+    let (_, lb2) = items("\\{a\\}", false);
+    assert!(lb2.width < 20.0, "\\{{a\\}} 宽度异常: {}", lb2.width);
+
+    // 2. 常用张量积/直和/关系符号不再按字面输出
+    for src in [
+        "a\\otimes b", "\\bigotimes", "\\oplus", "\\bigoplus", "\\odot", "\\boxtimes", "\\boxplus",
+        "\\otimes_{i} \\oplus^{j}", "\\cong \\simeq \\ll \\gg \\preceq",
+    ] {
+        let (n, d) = parse_latex_checked(src);
+        assert!(d.unknown_commands.is_empty(), "{src} 不应报未知命令: {:?}", d);
+        let (its, _) = {
+            let font = Font::default_math();
+            let lb = layout(&n, &font, Style::root(false));
+            (lb.items.clone(), lb)
+        };
+        assert!(!its.is_empty(), "{src} 应有字形");
+    }
+    // 回写保留 \otimes
+    assert!(to_latex(&parse_latex("a\\otimes b")).contains("\\otimes"));
+
+    // 3. 未知命令不静默：unknownCommands/warnings 有记录（节点仍按字面文本保留）
+    let (_, d) = parse_latex_checked("\\foo{x}");
+    assert_eq!(d.unknown_commands, vec!["\\foo".to_string()]);
+    assert!(d.warnings.iter().any(|w| w.contains("\\foo")), "warnings: {:?}", d.warnings);
+
+    // 4. \text{中文} 给出字体不支持告警
+    let (_, d) = parse_latex_checked("\\text{和}");
+    assert!(d.unknown_commands.is_empty());
+    assert!(d.warnings.iter().any(|w| w.contains("和")), "warnings: {:?}", d.warnings);
+}
+
+#[test]
 fn mathrm_with_commands_and_scripts_renders_upright() {
     // 1.8.1 回归：\mathrm 内含命令（\cdot 等）不再把 "\cdot" 当普通字符画出来
     let font = Font::default_math();

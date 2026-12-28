@@ -610,6 +610,14 @@ const SYM_TABLE: &[(&str, char)] = &[
     ("perp", '⊥'), ("parallel", '∥'), ("sum", '∑'), ("prod", '∏'), ("coprod", '∐'), ("int", '∫'),
     ("iint", '∬'), ("iiint", '∭'), ("oint", '∮'), ("bigcup", '⋃'), ("bigcap", '⋂'),
     ("bigvee", '⋁'), ("bigwedge", '⋀'),
+    ("otimes", '⊗'), ("bigotimes", '⨂'), ("oplus", '⊕'), ("bigoplus", '⨁'), ("ominus", '⊖'),
+    ("odot", '⊙'), ("bigodot", '⨀'), ("oslash", '⊘'), ("boxtimes", '⊠'), ("boxplus", '⊞'),
+    ("boxminus", '⊟'), ("boxdot", '⊡'), ("ltimes", '⋉'), ("rtimes", '⋊'), ("bowtie", '⋈'),
+    ("wedge", '∧'), ("vee", '∨'), ("neg", '¬'), ("top", '⊤'), ("star", '⋆'), ("vdash", '⊢'),
+    ("models", '⊨'), ("therefore", '∴'), ("because", '∵'), ("cong", '≅'), ("simeq", '≃'),
+    ("asymp", '≍'), ("ll", '≪'), ("gg", '≫'), ("prec", '≺'), ("succ", '≻'), ("preceq", '⪯'),
+    ("succeq", '⪰'), ("supset", '⊃'), ("supseteq", '⊇'), ("subsetneq", '⊊'), ("supsetneq", '⊋'),
+    ("ni", '∋'),
 ];
 
 const UPRIGHT_NAMES: &[&str] = &[
