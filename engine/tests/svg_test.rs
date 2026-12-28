@@ -35,9 +35,12 @@ fn svg_colors_and_rules() {
     let img = render_latex_svg("\\textcolor{red}{x}+\\color{#00ff00} y", 32.0, false);
     assert!(img.svg.contains("fill=\"#dc2626\""), "红色 fill: {}", &img.svg[..200.min(img.svg.len())]);
     assert!(img.svg.contains("fill=\"#00ff00\""), "hex 颜色 fill");
-    // 默认墨色
+    // 默认墨色为纯黑（与正文 #000000 一致）
     let plain = render_latex_svg("x", 32.0, false);
-    assert!(plain.svg.contains("fill=\"#11141c\""));
+    assert!(plain.svg.contains("fill=\"#000000\""));
+    // \color{black} 也是纯黑
+    let black = render_latex_svg("\\color{black}{x}", 32.0, false);
+    assert!(black.svg.contains("fill=\"#000000\""));
     // boxed 的规则线 → <rect>
     let boxed = render_latex_svg("\\boxed{x}", 32.0, false);
     assert_eq!(boxed.svg.matches("<rect ").count(), 4, "boxed 应有 4 条 rect");

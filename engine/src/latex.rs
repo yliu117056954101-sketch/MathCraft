@@ -724,7 +724,7 @@ fn command_symbol(cmd: &str) -> Option<&'static str> {
     })
 }
 
-/// 解析颜色名（xcolor 常用名）或 #RRGGBB / RRGGBB；未识别时用默认墨色 #11141c
+/// 解析颜色名（xcolor 常用名）或 #RRGGBB / RRGGBB；未识别时用默认墨色 #000000
 fn parse_color(name: &str) -> [u8; 3] {
     let s = name.trim();
     let hex = s.strip_prefix('#').unwrap_or(s);
@@ -751,8 +751,8 @@ fn parse_color(name: &str) -> [u8; 3] {
         "pink" => [219, 39, 119],
         "gray" | "grey" => [107, 114, 128],
         "white" => [255, 255, 255],
-        "black" => [17, 20, 28],
-        _ => [17, 20, 28],
+        "black" => [0, 0, 0],
+        _ => [0, 0, 0],
     }
 }
 

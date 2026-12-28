@@ -36,7 +36,7 @@ fn rasterize(node: &Node, font: &Font, px_per_em: f32, display: bool, pad: f32, 
     let base_x = pad;
     let base_y = pad + lb.ascent * scale;
     let mut paint = Paint::default();
-    paint.set_color_rgba8(17, 20, 28, 255);
+    paint.set_color_rgba8(0, 0, 0, 255);
     paint.anti_alias = true;
 
     for it in &lb.items {
@@ -45,7 +45,7 @@ fn rasterize(node: &Node, font: &Font, px_per_em: f32, display: bool, pad: f32, 
         };
         match col {
             Some([r, g, b]) => paint.set_color_rgba8(r, g, b, 255),
-            None => paint.set_color_rgba8(17, 20, 28, 255),
+            None => paint.set_color_rgba8(0, 0, 0, 255),
         }
         match *it {
             Item::Glyph { gid, x, y, size, sx, .. } => {
@@ -175,7 +175,7 @@ impl ttf_parser::OutlineBuilder for SvgOutline<'_> {
 fn svg_color(c: Option<[u8; 3]>) -> String {
     match c {
         Some([r, g, b]) => format!("#{:02x}{:02x}{:02x}", r, g, b),
-        None => "#11141c".to_string(),
+        None => "#000000".to_string(),
     }
 }
 

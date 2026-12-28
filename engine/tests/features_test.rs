@@ -120,6 +120,11 @@ fn color_applies_to_items() {
     // 十六进制
     let (its, _) = items("\\textcolor{#00ff00}{x}", false);
     assert!(its.iter().any(|i| matches!(i, Item::Glyph { color, .. } if *color == Some([0, 255, 0]))));
+    // xcolor 的 black 就是纯黑 (0,0,0)，不是默认墨色
+    let (its, _) = items("\\textcolor{black}{x}", false);
+    assert!(its.iter().all(|i| matches!(i, Item::Glyph { color: Some([0, 0, 0]), .. })));
+    let (its, _) = items("\\color{black}{x+y}", false);
+    assert!(its.iter().all(|i| matches!(i, Item::Glyph { color: Some([0, 0, 0]), .. })));
     // 未指定颜色时为 None（默认墨色）
     let (its, _) = items("x", false);
     assert!(its.iter().all(|i| matches!(i, Item::Glyph { color: None, .. })));

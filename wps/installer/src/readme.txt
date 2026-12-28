@@ -1,5 +1,12 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.8.2 · Windows 64 位 · 离线安装包
+版本 1.8.3 · Windows 64 位 · 离线安装包
+
+1.8.3 更新要点（行内公式默认墨色改为纯黑，\color{black} 生效）
+  · 公式默认笔画色由 #11141C 改为纯黑 #000000，行内公式与 Word/WPS 正文纯黑并排不再显浅
+    （PNG 与 SVG 输出一致；已插入的旧公式图片不变，新插入或重绘的公式用新墨色）。
+  · 修复 \color{black} / \textcolor{black}{...} 被当成默认墨色的问题，按 xcolor 语义输出纯黑 (0,0,0)；
+    \color{#000000}{...} 等十六进制颜色原本可用，保持不变。
+  · 其余功能与 1.8.2 相同。
 
 1.8.2 更新要点（aligned 多行公式的字号一致性）
   · 修复行间公式里 aligned/align/split 等对齐环境把分式、求和号排成行内小尺寸的问题：
@@ -611,8 +618,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.8.2 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.2。
+  update --skip 1.8.3 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.3。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题

@@ -13,7 +13,7 @@ pub struct Style {
     pub cramped: bool,
     /// 字体变体（\mathbf \mathbb \mathcal …；默认 Normal）
     pub variant: Variant,
-    /// 当前颜色（None = 默认墨色 #11141c）；由 \color / \textcolor 节点设置并向下传递
+    /// 当前颜色（None = 默认墨色 #000000）；由 \color / \textcolor 节点设置并向下传递
     pub color: Option<[u8; 3]>,
 }
 
