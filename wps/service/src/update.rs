@@ -97,6 +97,23 @@ fn installer_name(ver: &str) -> String {
 fn installer_path(base: &Path, ver: &str) -> PathBuf {
     updates_dir(base).join(installer_name(ver))
 }
+
+/// 启动更新安装器时传给安装器的参数（1.8.5 起）：显式 `--dir <安装目录>`，
+/// 保证自动更新装回当前运行目录（而不是默认的 %LOCALAPPDATA%\MathCraft）。
+/// 安装器自身也会按「位于 <dir>\updates\ 且 <dir> 有服务 exe」兜底推断，这里显式传入更稳妥。
+fn installer_cli_args(base: &Path) -> Vec<String> {
+    vec!["--silent".to_string(), "--dir".to_string(), base.display().to_string()]
+}
+
+/// 经任务计划服务（COM）启动安装器时的参数串：同样带 `--dir`，路径含空格时加引号
+fn task_installer_args(base: &Path) -> String {
+    format!("--silent --dir \"{}\"", base.display())
+}
+
+/// 失败提示里给用户的手动安装命令参数：与自动拉起保持同一安装目录
+fn manual_installer_args(base: &Path) -> String {
+    format!("--silent --dir \"{}\"", base.display())
+}
 fn marker_path(base: &Path, ver: &str) -> PathBuf {
     updates_dir(base).join(format!("MathCraft-Setup-{}.sha256", ver))
 }
@@ -931,7 +948,8 @@ fn spawn_installer_via_task(exe: &Path, workdir: &Path) -> Result<(), String> {
         let exe_s = exe.as_os_str().to_string_lossy().to_string();
         let dir_s = workdir.as_os_str().to_string_lossy().to_string();
         exec.SetPath(&BSTR::from(exe_s.as_str())).map_err(|e| format!("设置安装器路径失败：{}", e))?;
-        exec.SetArguments(&BSTR::from("--silent")).map_err(|e| format!("设置安装器参数失败：{}", e))?;
+        let args_s = task_installer_args(workdir);
+        exec.SetArguments(&BSTR::from(args_s.as_str())).map_err(|e| format!("设置安装器参数失败：{}", e))?;
         exec.SetWorkingDirectory(&BSTR::from(dir_s.as_str())).map_err(|e| format!("设置工作目录失败：{}", e))?;
         let reg = root
             .RegisterTaskDefinition(
@@ -970,7 +988,8 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
     let raw_sep_time = now_secs();
     let mut raw_offset = fs::metadata(&raw_path).map(|m| m.len()).unwrap_or(0);
     let mut cmd = Command::new(&exe);
-    cmd.arg("--silent").stdin(Stdio::null());
+    // --silent 静默安装 + --dir <base> 装回当前目录（1.8.5 起；自定义目录安装后自动更新不会跑回 LOCALAPPDATA）
+    cmd.args(installer_cli_args(base)).stdin(Stdio::null());
     match fs::OpenOptions::new().create(true).append(true).open(&raw_path) {
         Ok(mut f) => {
             let _ = writeln!(
@@ -1077,8 +1096,9 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
                                         set_error(
                                             "install",
                                             &format!(
-                                                "安装超时：已改由系统任务计划在正常环境启动安装器，但 45 秒内未接管服务/完成安装。请保存文档后手动运行 \"{}\" --silent，并查看 {}。",
+                                                "安装超时：已改由系统任务计划在正常环境启动安装器，但 45 秒内未接管服务/完成安装。请保存文档后手动运行 \"{}\" {}，并查看 {}。",
                                                 setup,
+                                                manual_installer_args(&b3),
                                                 ilog_p.display()
                                             ),
                                         );
@@ -1089,13 +1109,14 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
                             Err(e) => {
                                 log(&b3, &format!("任务计划方式启动安装器失败：{}", e));
                                 let msg = format!(
-                                    "安装失败：安装器（pid={}）在 {:.1} 秒后退出（{}），旧服务仍在运行、程序文件未更新。{}。服务运行在受限/沙箱环境，已尝试经系统任务计划在正常环境启动安装器但也失败（{}）。请手动运行：\"{}\" --silent（或双击该安装包），完成后重新打开更新面板。日志文件：{} / {}",
+                                    "安装失败：安装器（pid={}）在 {:.1} 秒后退出（{}），旧服务仍在运行、程序文件未更新。{}。服务运行在受限/沙箱环境，已尝试经系统任务计划在正常环境启动安装器但也失败（{}）。请手动运行：\"{}\" {}（或双击该安装包），完成后重新打开更新面板。日志文件：{} / {}",
                                     pid,
                                     ms as f64 / 1000.0,
                                     code_txt,
                                     log_desc,
                                     e,
                                     setup,
+                                    manual_installer_args(&b3),
                                     ilog_p.display(),
                                     raw3.display()
                                 );
@@ -1104,13 +1125,14 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
                         }
                     } else if still_installing {
                         let msg = format!(
-                            "安装失败：安装器（pid={}）在 {:.1} 秒后退出（{}），旧服务仍在运行、程序文件未更新。{}。{}请手动运行：\"{}\" --silent（或双击该安装包），完成后重新打开更新面板。日志文件：{} / {}",
+                            "安装失败：安装器（pid={}）在 {:.1} 秒后退出（{}），旧服务仍在运行、程序文件未更新。{}。{}请手动运行：\"{}\" {}（或双击该安装包），完成后重新打开更新面板。日志文件：{} / {}",
                             pid,
                             ms as f64 / 1000.0,
                             code_txt,
                             log_desc,
                             code_hint,
                             setup,
+                            manual_installer_args(&b3),
                             ilog_p.display(),
                             raw3.display()
                         );
@@ -1127,9 +1149,10 @@ fn spawn_installer(base: &Path, ver: &str) -> Result<u32, String> {
                             set_error(
                                 "install",
                                 &format!(
-                                    "安装超时：安装器（pid={}）已运行 45 秒仍未接管服务/完成安装。请保存文档后手动运行 \"{}\" --silent，并查看 {}。",
+                                    "安装超时：安装器（pid={}）已运行 45 秒仍未接管服务/完成安装。请保存文档后手动运行 \"{}\" {}，并查看 {}。",
                                     pid,
                                     setup,
+                                    manual_installer_args(&b3),
                                     updates_dir(&b3).join("install.log").display()
                                 ),
                             );
@@ -1210,10 +1233,11 @@ fn do_install(base: &Path) -> Result<(), String> {
                         Err(e2) => {
                             log(&b2, &format!("任务计划方式启动安装器失败：{}", e2));
                             let msg = format!(
-                                "{}；已尝试经系统任务计划在正常环境启动安装器但也失败（{}）。请手动运行 \"{}\" --silent（或双击该安装包）。",
+                                "{}；已尝试经系统任务计划在正常环境启动安装器但也失败（{}）。请手动运行 \"{}\" {}（或双击该安装包）。",
                                 e,
                                 e2,
-                                installer_path(&b2, &ver).display()
+                                installer_path(&b2, &ver).display(),
+                                manual_installer_args(&b2)
                             );
                             set_error("install", &msg);
                         }
@@ -1597,5 +1621,22 @@ mod tests {
         assert!(info.sums_url.ends_with("/releases/download/v1.5.11/SHA256SUMS.txt"));
         assert!(info.release_url.ends_with("/releases/tag/v1.5.11"));
         assert!(info.digest.is_empty());
+    }
+
+    #[test]
+    fn installer_launch_paths_pass_dir_argument() {
+        // 1.8.5：自动更新（直接 spawn 与任务计划兜底两条路径）都必须把 --dir 当前安装目录传给安装器，
+        // 自定义目录安装后新版本装回同一目录，不会跑回默认 %LOCALAPPDATA%\MathCraft。
+        let base = Path::new(r"E:\_apps\MathCraft");
+        assert_eq!(
+            installer_cli_args(base),
+            vec!["--silent".to_string(), "--dir".to_string(), r"E:\_apps\MathCraft".to_string()]
+        );
+        assert_eq!(task_installer_args(base), r#"--silent --dir "E:\_apps\MathCraft""#);
+        assert_eq!(manual_installer_args(base), r#"--silent --dir "E:\_apps\MathCraft""#);
+        // 带空格的目录要加引号
+        let sp = Path::new(r"D:\My Apps\MathCraft 2");
+        assert_eq!(task_installer_args(sp), r#"--silent --dir "D:\My Apps\MathCraft 2""#);
+        assert_eq!(installer_cli_args(sp)[2], r"D:\My Apps\MathCraft 2");
     }
 }

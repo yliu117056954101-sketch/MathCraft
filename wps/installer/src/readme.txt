@@ -1,5 +1,19 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.8.4 · Windows 64 位 · 离线安装包
+版本 1.8.5 · Windows 64 位 · 离线安装包
+
+1.8.5 更新要点（安装器支持 --dir 指定安装目录；自动更新/卸载全链路按真实安装目录）
+  · 安装器新增 --dir <目录> 与 --dir=<目录>：可把 MathCraft 装到任意目录（如 E:\_apps\MathCraft）；
+    相对路径按当前工作目录解析成绝对路径；路径非法或不可写会中文报错并以非 0 退出码结束。
+  · 不带 --dir 时保持旧行为：全新安装仍默认装到 %LOCALAPPDATA%\MathCraft（兼容 1.8.4 及更早用法）。
+    已有安装时优先装回原目录：① 安装器自身位置（安装目录内，或 <安装目录>\updates\ 里的安装包）；
+    ② 注册表已登记且有效的 InstallLocation；③ 都没有才用默认目录。
+  · 自动更新：服务拉起 updates\MathCraft-Setup-<新版本>.exe 时带 --dir <当前安装目录>（直接启动与
+    受限环境改走任务计划的兜底路径都带），自定义目录安装后更新仍装回同一目录。
+  · 卸载同样定位真实安装目录（--dir → 安装器自身位置 → 已登记 InstallLocation → 默认），
+    自定义目录不会再按 %LOCALAPPDATA% 找错删错；只删除确认含 MathCraft 程序文件的目录。
+  · 跨目录安装允许但不删旧目录（只提示旧目录位置）；托盘 Edge 配置目录、服务回退与 CLI doctor
+    都改为按 exe 同目录派生，不再假设 %LOCALAPPDATA%\MathCraft。
+  · 其余功能与 1.8.4 相同。
 
 1.8.4 更新要点（转义花括号/张量符号、未知命令诊断、docx 矢量 SVG 写入）
   · 修复 \{ \} 被当成字面文本输出的问题：现与标准 LaTeX 一致，输出花括号本身（\{ \} 以及
@@ -503,13 +517,24 @@ MathCraft 公式编辑器 · WPS 文字加载项
 一、安装
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. 关闭正在运行的 WPS（托盘里也退出）。
-2. 双击 MathCraft-Setup-1.5.8.exe（无需联网、无需管理员权限）。
+2. 双击 MathCraft-Setup-<版本>.exe（无需联网、无需管理员权限）。
 3. 看到「安装完成」后按回车退出。
 
+安装到指定目录（1.8.5 起）：
+  · 命令行：MathCraft-Setup-1.8.5.exe --silent --dir E:\_apps\MathCraft
+    也支持 --dir=E:\_apps\MathCraft；相对路径按当前工作目录解析成绝对路径。
+  · 路径非法（空、含 < > " | ? * 等字符、盘符根目录如 E:\）或不可写时，中文报错并以非 0 退出码结束。
+  · 不带 --dir 时保持旧默认：全新安装装到 %LOCALAPPDATA%\MathCraft；
+    已有安装则优先装回原目录（安装器自身位置 → 已登记 InstallLocation → 默认目录）。
+  · 覆盖升级：直接运行新版安装包即可（同目录覆盖）；若用 --dir 装到与旧目录不同的位置，
+    旧目录不会自动删除（会提示旧目录位置），确认新版本正常后可手动删除旧目录。
+  · 自动更新：服务拉起 updates\MathCraft-Setup-<新版本>.exe 时带 --dir <当前安装目录>，新版本装回同一目录；
+    按面板提示手动运行或双击 updates 里的安装包，也会按自身位置推断装回同一目录。
+
 安装程序会做这些事：
-  · 把加载项与本地服务装到  %LOCALAPPDATA%\MathCraft\
+  · 把加载项与本地服务装到安装目录（默认 %LOCALAPPDATA%\MathCraft；可用 --dir 指定）
   · 写入发布配置：%APPDATA%\kingsoft\wps\jsaddons\publish.xml（追加 MathCraftWps，不动其它加载项，原文件备份为 publish.xml.bak-mathcraft）
-  · 注册当前用户开机自启（HKCU\...\Run 的 MathCraftService）
+  · 注册当前用户开机自启（HKCU\...\Run 的 MathCraftService 与 MathCraftTray）
   · 立刻启动本地服务 http://127.0.0.1:8799（只监听本机，不上传网络）
   · 另外装好无窗口命令行 mathcraft-cli.exe（agent/脚本用，见第五节）
 
@@ -554,17 +579,21 @@ MathCraft 公式编辑器 · WPS 文字加载项
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 方式一（推荐）：Windows「设置 → 应用 → 已安装的应用」里找到「MathCraft 公式编辑器」→ 卸载。
   也可以在「控制面板 → 程序和功能」里找到它（当前用户安装，无需管理员）。
-方式二：运行 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd。
-方式三：%LOCALAPPDATA%\MathCraft\MathCraft-Setup-1.5.8.exe --uninstall
-  （加 --silent 可静默卸载）。
-· 卸载会：停止本地服务（8799）、删除开机自启项、从 publish.xml 移除 MathCraftWps、
-  注销系统卸载入口、删除安装目录（原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
+方式二：运行安装目录里的 卸载MathCraft.cmd（默认目录即 %LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd；
+  用 --dir 装到别处时在对应目录里，如 E:\_apps\MathCraft\卸载MathCraft.cmd）。
+方式三：安装目录里的 MathCraft-Setup-<版本>.exe --uninstall（加 --silent 可静默卸载）。
+  （想明确指定卸载哪个目录，也可加 --dir <安装目录>）
+· 卸载按「--dir（如给出）→ 安装器自身位置 → 已登记 InstallLocation → 默认目录」定位真实安装目录，
+  自定义目录不会再按 %LOCALAPPDATA% 找错；只删除确认含 MathCraft 程序文件的目录，盘符根/用户目录等一律拒绝。
+· 卸载会：停止本地服务（8799）、删除开机自启项（MathCraftService / MathCraftTray）、删除快捷方式、
+  从 publish.xml 移除 MathCraftWps、注销系统卸载入口、删除安装目录
+  （原 publish.xml 备份仍在同目录 publish.xml.bak-mathcraft）。
   卸载后 WPS 下次打开不再加载 MathCraft，文档里已插入的公式图片保持不变。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 五、无窗口命令行 mathcraft-cli（给 agent / 自动化用）
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-位置：%LOCALAPPDATA%\MathCraft\mathcraft-cli.exe（不用启动 WPS，也不开任务窗格）
+位置：<安装目录>\mathcraft-cli.exe（默认 %LOCALAPPDATA%\MathCraft\mathcraft-cli.exe，用 --dir 时在指定目录里；不用启动 WPS，也不开任务窗格）
 它直接读写 .docx 文件：渲染公式 → 写 word/media/ → 改 document.xml 与关系文件；
 写入 alt=`formula:v1:…` 和行内基线 w:position，之后在 WPS 里单击公式仍可用 MathCraft 窗格编辑。
 
@@ -634,8 +663,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.8.4 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.4。
+  update --skip 1.8.5 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.5。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
@@ -643,15 +672,17 @@ MathCraft 公式编辑器 · WPS 文字加载项
 · 任务窗格空白 / 按钮没反应：先彻底退出所有 WPS 进程（wps、wpscloudsvr、
   promecefpluginhost 等）再重开；确认浏览器访问
   http://127.0.0.1:8799/health 返回 {"ok":true,...}。
-· 服务没起来：查看 %LOCALAPPDATA%\MathCraft\service.log；
-  可直接运行 %LOCALAPPDATA%\MathCraft\mathcraft-service.exe 后重试。
+· 服务没起来：查看安装目录里的 service.log（默认 %LOCALAPPDATA%\MathCraft\service.log）；
+  可直接运行安装目录里的 mathcraft-service.exe 后重试。
+· 想把 MathCraft 装到别的盘/目录：用 1.8.5 起的安装器加 --dir，例如
+  MathCraft-Setup-1.8.5.exe --silent --dir E:\_apps\MathCraft；之后的自动更新与卸载都会定位到这个目录。
 · 「MathCraft」标签比别的标签略高：在功能区空白处右键 → 勾选「显示功能区分组名」即可对齐
   （安装器已自动开启；取消勾选后会出现高度差，这是 WPS 对加载项自定义选项卡的行为）。
 · 同一 WPS 窗口开了多个文档：编辑器跟随当前活动文档；若提示「当前活动文档已切换」，
   说明正在编辑的公式在另一个标签页，切回该文档再点确定即可（或点清空后在新文档插入）。
 · 首次信任后看不到 MathCraft 选项卡：完全退出 WPS（含后台进程）再打开一次即可。
 · 「检查更新」失败：看面板里的失败原因（例如三条：直连 / 环境代理 / 系统代理各自为何失败），
-  或查看 %LOCALAPPDATA%\MathCraft\service.log 里带 [update] 的最近几行；
+  或查看安装目录（默认 %LOCALAPPDATA%\MathCraft）里 service.log 带 [update] 的最近几行；
   常见原因是这台机器只能经代理访问 GitHub——把代理配到 Windows「Internet 选项」或
   HTTPS_PROXY 环境变量后重启服务（或重开 WPS）再试即可。
 · 任务窗格较窄时标题只显示「公式编辑器 v1.5.8」：鼠标悬停标题可看完整标题；版本徽标始终可见。

@@ -1,7 +1,8 @@
 //! MathCraft 离线安装/卸载器（单文件 exe，内嵌加载项与本地服务）
-//! 安装：把文件解到 %LOCALAPPDATA%\MathCraft，写 publish.xml、注册 HKCU 开机自启并启动本地服务；
+//! 安装：把文件解到指定目录（`--dir <目录>` / `--dir=<目录>`；缺省沿用已登记安装目录，否则
+//! %LOCALAPPDATA%\MathCraft），写 publish.xml、注册 HKCU 开机自启并启动本地服务；
 //! 并自动迁移旧版 FormulaPad（清理旧入口、旧自启项与旧目录）。
-//! 卸载：MathCraft-Setup-1.8.4.exe --uninstall（或 Windows 设置→应用→已安装的应用）
+//! 卸载：MathCraft-Setup-1.8.5.exe --uninstall（或 Windows 设置→应用→已安装的应用）
 #![windows_subsystem = "console"]
 
 mod payload_files;
@@ -12,7 +13,7 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,10 +22,10 @@ use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const APP_NAME: &str = "MathCraft";
-const VERSION: &str = "1.8.4";
+const VERSION: &str = "1.8.5";
 const SERVICE_EXE: &str = "mathcraft-service.exe";
 const TRAY_EXE: &str = "mathcraft-tray.exe";
-const SETUP_EXE: &str = "MathCraft-Setup-1.8.4.exe";
+const SETUP_EXE: &str = "MathCraft-Setup-1.8.5.exe";
 const UNINSTALL_CMD: &str = "卸载MathCraft.cmd";
 const README_NAME: &str = "使用说明.txt";
 const PORT: u16 = 8799;
@@ -70,18 +71,19 @@ fn now_hms_ms() -> String {
     format!("{:02}:{:02}:{:02}.{:03}", t.hour, t.minute, t.second, t.millis)
 }
 
-/// 安装日志：同时打印到 stdout 与追加写入 %LOCALAPPDATA%\MathCraft\updates\install.log（带时间戳）。
+/// 安装日志：同时打印到 stdout 与追加写入 <安装目录>\updates\install.log（带时间戳）。
 /// 由更新服务拉起时 stdout 可能不可见，install.log 是事后定位的关键（服务也会把原始 stdout/stderr
 /// 重定向到 见 service 的 spawn_installer）。
+/// 只写入已存在的 updates 目录（不重建被卸载删除的目录）。
 fn ilog(msg: &str) {
     let line = format!("[{}] [install] {}", now_hms_ms(), msg);
     println!("{}", line);
-    let p = install_dir().join("updates").join("install.log");
-    if let Some(par) = p.parent() {
-        let _ = fs::create_dir_all(par);
-    }
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&p) {
-        let _ = writeln!(f, "{}", line);
+    if let Some(p) = ILOG_PATH.get() {
+        if p.parent().map(|d| d.is_dir()).unwrap_or(false) {
+            if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(p) {
+                let _ = writeln!(f, "{}", line);
+            }
+        }
     }
 }
 
@@ -109,11 +111,22 @@ extern "system" {
     fn RegDeleteValueW(hkey: isize, value_name: *const u16) -> i32;
     fn RegDeleteTreeW(hkey: isize, sub_key: *const u16) -> i32;
     fn RegCloseKey(hkey: isize) -> i32;
+    fn RegOpenKeyExW(hkey: isize, sub_key: *const u16, options: u32, sam: u32, result: *mut isize) -> i32;
+    fn RegQueryValueExW(
+        hkey: isize,
+        value_name: *const u16,
+        reserved: *mut u32,
+        ty: *mut u32,
+        data: *mut u8,
+        cb_data: *mut u32,
+    ) -> i32;
 }
 
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
 const KEY_SET_VALUE: u32 = 0x0002;
+const KEY_READ: u32 = 0x2001_9;
 const REG_SZ: u32 = 1;
+const REG_EXPAND_SZ: u32 = 2;
 const REG_DWORD: u32 = 4;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -123,9 +136,32 @@ fn wide(s: &str) -> Vec<u16> {
 fn env_dir(key: &str) -> PathBuf {
     PathBuf::from(env::var_os(key).unwrap_or_default())
 }
-fn install_dir() -> PathBuf {
-    env_dir("LOCALAPPDATA").join(APP_NAME)
+
+/// 默认安装目录：%LOCALAPPDATA%\MathCraft（保留 1.8.4 及更早版本的默认行为）。
+/// 环境变量缺失时返回空路径（由 choose_install_dir 报中文错误）。
+fn default_install_dir() -> PathBuf {
+    match env::var_os("LOCALAPPDATA") {
+        Some(v) if !v.is_empty() => PathBuf::from(v).join(APP_NAME),
+        _ => PathBuf::new(),
+    }
 }
+
+/// 本次安装/卸载操作的安装目录（main 解析完参数后用 set_target_dir 写入）
+static TARGET_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// 安装日志文件路径（<安装目录>\updates\install.log；目录不存在时不写，避免卸载后重建目录）
+static ILOG_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+fn install_dir() -> PathBuf {
+    TARGET_DIR.get().cloned().unwrap_or_else(default_install_dir)
+}
+
+fn set_target_dir(dir: &Path) {
+    let _ = TARGET_DIR.set(dir.to_path_buf());
+    if dir.join("updates").is_dir() {
+        let _ = ILOG_PATH.set(dir.join("updates").join("install.log"));
+    }
+}
+
 fn publish_dir() -> PathBuf {
     env_dir("APPDATA").join("kingsoft").join("wps").join("jsaddons")
 }
@@ -661,6 +697,50 @@ fn reg_set_dword(subkey: &str, name: &str, val: u32) -> bool {
     rc2 == 0
 }
 
+/// 读 HKCU 下指定键的字符串值（读不到返回 None）；用于无 --dir 时定位已登记安装目录
+fn reg_get_str(subkey: &str, name: &str) -> Option<String> {
+    let sub = wide(subkey);
+    let mut hkey: isize = 0;
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if rc != 0 {
+        return None;
+    }
+    let nm = wide(name);
+    let mut ty: u32 = 0;
+    let mut cb: u32 = 0;
+    let rc1 = unsafe {
+        RegQueryValueExW(hkey, nm.as_ptr(), std::ptr::null_mut(), &mut ty, std::ptr::null_mut(), &mut cb)
+    };
+    if rc1 != 0 || cb == 0 || cb > 32768 {
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        return None;
+    }
+    let mut buf: Vec<u16> = vec![0u16; (cb as usize / 2) + 2];
+    let mut cb2 = cb;
+    let rc2 = unsafe {
+        RegQueryValueExW(hkey, nm.as_ptr(), std::ptr::null_mut(), &mut ty, buf.as_mut_ptr() as *mut u8, &mut cb2)
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    if rc2 != 0 || (ty != REG_SZ && ty != REG_EXPAND_SZ) {
+        return None;
+    }
+    let n = (cb2 as usize / 2).min(buf.len());
+    let mut s: Vec<u16> = buf[..n].to_vec();
+    while s.last() == Some(&0) {
+        s.pop();
+    }
+    let out = String::from_utf16_lossy(&s).trim().to_string();
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
 /// 在 Windows「设置 → 应用 → 已安装的应用」登记卸载入口（当前用户，无需管理员）
 fn register_uninstall_entry() -> bool {
     let dir = install_dir();
@@ -822,6 +902,325 @@ fn cleanup_legacy_formulapad() -> bool {
     }
 }
 
+// ---------------- 1.8.5：安装目录解析（--dir / 升级 / 卸载共用的定位规则） ----------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirSource {
+    /// 命令行 --dir / --dir= 显式指定
+    Explicit,
+    /// 由安装器自身位置推断（安装目录内，或 <安装目录>\updates\ 内）
+    SelfLocation,
+    /// 注册表卸载登记里的 InstallLocation（已存在且像 MathCraft 安装目录）
+    Registered,
+    /// 默认 %LOCALAPPDATA%\MathCraft
+    Default,
+}
+
+impl DirSource {
+    fn label(self) -> &'static str {
+        match self {
+            DirSource::Explicit => "--dir 指定",
+            DirSource::SelfLocation => "由安装器自身位置推断",
+            DirSource::Registered => "沿用已登记安装目录（卸载信息 InstallLocation）",
+            DirSource::Default => "默认 %LOCALAPPDATA%\\MathCraft",
+        }
+    }
+}
+
+/// 解析命令行里的 `--dir <路径>` / `--dir=<路径>`；未指定返回 Ok(None)。
+/// 多次指定时以最后一次为准；缺值/空值返回中文错误。
+fn parse_dir_arg(args: &[String]) -> Result<Option<String>, String> {
+    let mut found: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--dir" {
+            let v = match args.get(i + 1) {
+                Some(v) => v,
+                None => return Err("--dir 后面需要给出安装目录路径（用法：--dir <目录> 或 --dir=<目录>）".to_string()),
+            };
+            if v.starts_with("--") {
+                return Err(format!("--dir 后面需要给出安装目录路径（读到的是选项 {}）", v));
+            }
+            if v.trim().is_empty() {
+                return Err("--dir 后面需要给出非空的安装目录路径".to_string());
+            }
+            found = Some(v.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = a.strip_prefix("--dir=") {
+            if rest.trim().is_empty() {
+                return Err("--dir= 后面需要给出非空的安装目录路径".to_string());
+            }
+            found = Some(rest.to_string());
+        }
+        i += 1;
+    }
+    Ok(found)
+}
+
+/// 纯词法规范化路径：去掉 `.`、折叠 `..`、去掉末尾多余分隔符（不访问磁盘，不解析链接）
+fn normalize_lexical(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let popped = out.pop();
+                if !popped {
+                    // 已到根，忽略多余的 ..
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// 把 --dir 的原始字符串解析成绝对路径（相对路径按当前工作目录解析）并做合法性检查。
+fn resolve_target_path(raw: &str, cwd: &Path) -> Result<PathBuf, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("安装目录路径不能为空".to_string());
+    }
+    if s.chars().any(|c| (c as u32) < 0x20) {
+        return Err(format!("安装目录路径包含非法控制字符：{}", s));
+    }
+    for ch in ['<', '>', '"', '|', '?', '*'] {
+        if s.contains(ch) {
+            return Err(format!("安装目录路径包含 Windows 不允许的字符 {}：{}", ch, s));
+        }
+    }
+    let p = Path::new(s);
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        if let Some(std::path::Component::Prefix(pf)) = p.components().next() {
+            let drive_relative = matches!(pf.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) && !p.is_absolute();
+            if drive_relative {
+                return Err(format!("不支持「盘符:相对路径」写法（{}）；请写完整路径，如 E:\\目录", s));
+            }
+        }
+    }
+    let abs = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+    let norm = normalize_lexical(&abs);
+    if norm.as_os_str().is_empty() || !norm.is_absolute() {
+        return Err(format!("无法把安装目录解析为绝对路径：{}", raw));
+    }
+    if norm.parent().is_none() {
+        return Err(format!("安装目录不能是盘符根目录：{}（请指定一个子目录，如 E:\\MathCraft）", norm.display()));
+    }
+    Ok(norm)
+}
+
+/// 像已安装的 MathCraft 目录（含本地服务 exe）——作为「这是真实安装目录」的判据
+fn looks_like_install_dir(dir: &Path) -> bool {
+    dir.is_dir() && dir.join(SERVICE_EXE).is_file()
+}
+
+/// 像 MathCraft 安装目录：卸载定位与删除前的安全判据。
+/// 只认安装器才会释放的文件（服务/托盘/卸载脚本，或 addon\taskpane.html + Setup 副本）——
+/// 注意不能只凭 mathcraft-cli.exe / MathCraft-Setup-*.exe 判定：离线 zip 解压出来的下载目录也会同时有这两样，
+/// 绝不能把这种目录当成安装目录去删。
+fn looks_like_uninstall_dir(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    if dir.join(SERVICE_EXE).is_file() || dir.join(TRAY_EXE).is_file() || dir.join(UNINSTALL_CMD).is_file() {
+        return true;
+    }
+    if dir.join("addon").join("taskpane.html").is_file() {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                let n = ent.file_name().to_string_lossy().to_string();
+                if n.starts_with("MathCraft-Setup-") && n.ends_with(".exe") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_updates_dir(dir: &Path) -> bool {
+    dir.file_name()
+        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("updates"))
+        .unwrap_or(false)
+}
+
+/// 从安装器自身位置推断安装目录：
+/// - exe 就在安装目录里（目录内含 mathcraft-service.exe，如运行安装目录里的 Setup 副本/卸载 cmd）→ 该目录；
+/// - exe 在 <dir>\updates\ 里且 <dir> 含 mathcraft-service.exe → <dir>（更新服务拉起更新包时的兜底，
+///   优先于注册表：即使卸载登记被清掉也能装回同一目录）。
+fn infer_install_dir_from_exe(exe: &Path) -> Option<PathBuf> {
+    let exe_dir = exe.parent()?;
+    if exe_dir.as_os_str().is_empty() {
+        return None;
+    }
+    if looks_like_install_dir(exe_dir) {
+        return Some(exe_dir.to_path_buf());
+    }
+    if is_updates_dir(exe_dir) {
+        if let Some(parent) = exe_dir.parent() {
+            if looks_like_install_dir(parent) {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+/// 卸载时的自身位置推断（判据放宽到 looks_like_uninstall_dir：服务 exe 被误删时仍能凭托盘/卸载脚本定位）
+fn infer_uninstall_dir_from_exe(exe: &Path) -> Option<PathBuf> {
+    let exe_dir = exe.parent()?;
+    if exe_dir.as_os_str().is_empty() {
+        return None;
+    }
+    if looks_like_uninstall_dir(exe_dir) {
+        return Some(exe_dir.to_path_buf());
+    }
+    if is_updates_dir(exe_dir) {
+        if let Some(parent) = exe_dir.parent() {
+            if looks_like_uninstall_dir(parent) {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+/// 注册表登记的 InstallLocation 是否可用（必须绝对路径、目录存在且通过 check）
+fn registered_dir(reg: Option<&str>, check: fn(&Path) -> bool) -> Option<PathBuf> {
+    let raw = reg?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(raw);
+    if !p.is_absolute() {
+        return None;
+    }
+    if check(&p) {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+/// 安装时的目录选择优先级：
+/// 1) 显式 `--dir`（跨目录安装也允许，旧目录不动）；
+/// 2) 安装器自身位置推断（同目录覆盖升级 / 更新服务拉起的 updates 包）；
+/// 3) 注册表 `HKCU\...\Uninstall\MathCraft\InstallLocation`（存在且含 mathcraft-service.exe）——
+///    旧版服务（≤1.8.4，拉起安装器时不带 --dir）也能装回用户当初选择的目录；
+/// 4) 默认 %LOCALAPPDATA%\MathCraft（全新安装、无任何登记时保持旧版默认行为）。
+fn choose_install_dir(
+    explicit: Option<&str>,
+    cwd: &Path,
+    exe: &Path,
+    reg: Option<&str>,
+    default_dir: &Path,
+) -> Result<(PathBuf, DirSource), String> {
+    if let Some(raw) = explicit {
+        return Ok((resolve_target_path(raw, cwd)?, DirSource::Explicit));
+    }
+    if let Some(d) = infer_install_dir_from_exe(exe) {
+        return Ok((d, DirSource::SelfLocation));
+    }
+    if let Some(d) = registered_dir(reg, looks_like_install_dir) {
+        return Ok((d, DirSource::Registered));
+    }
+    if default_dir.as_os_str().is_empty() {
+        return Err("找不到 LOCALAPPDATA 环境变量，无法确定默认安装目录；请用 --dir 指定安装目录".to_string());
+    }
+    Ok((default_dir.to_path_buf(), DirSource::Default))
+}
+
+/// 卸载时的目录选择优先级（必须在注销卸载登记之前调用）：
+/// 1) 显式 `--dir`；2) 安装器自身位置（安装目录内或 <dir>\updates\）；
+/// 3) 已登记 InstallLocation（须通过 looks_like_uninstall_dir 校验）；4) 默认目录。
+fn choose_uninstall_dir(
+    explicit: Option<&str>,
+    cwd: &Path,
+    exe: &Path,
+    reg: Option<&str>,
+    default_dir: &Path,
+) -> Result<(PathBuf, DirSource), String> {
+    if let Some(raw) = explicit {
+        return Ok((resolve_target_path(raw, cwd)?, DirSource::Explicit));
+    }
+    if let Some(d) = infer_uninstall_dir_from_exe(exe) {
+        return Ok((d, DirSource::SelfLocation));
+    }
+    if let Some(d) = registered_dir(reg, looks_like_uninstall_dir) {
+        return Ok((d, DirSource::Registered));
+    }
+    Ok((default_dir.to_path_buf(), DirSource::Default))
+}
+
+/// 创建安装目录并做可写性探测（不可写/被文件占用时返回中文错误）
+fn prepare_install_dir(dir: &Path) -> Result<(), String> {
+    if dir.exists() && !dir.is_dir() {
+        return Err(format!("安装目录路径已被同名文件占用：{}", dir.display()));
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("创建安装目录失败：{}（{}）", dir.display(), e))?;
+    let probe = dir.join(format!(".mathcraft-write-test-{}.tmp", std::process::id()));
+    fs::write(&probe, b"ok").map_err(|e| format!("安装目录不可写：{}（{}）", dir.display(), e))?;
+    let _ = fs::remove_file(&probe);
+    let ud = dir.join("updates");
+    fs::create_dir_all(&ud).map_err(|e| format!("创建日志目录失败：{}（{}）", ud.display(), e))?;
+    Ok(())
+}
+
+/// 若目录是符号链接/联接（Junction），返回它指向的真实目录（去掉 \\?\ 前缀）；否则原样返回。
+/// 这样即使 --dir 指向旧的 Junction 也不会再写出「登记路径是链接」的安装。
+fn real_path_if_link(dir: &Path) -> PathBuf {
+    let is_link = fs::symlink_metadata(dir).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+    if !is_link {
+        return dir.to_path_buf();
+    }
+    match fs::canonicalize(dir) {
+        Ok(c) => {
+            let s = c.to_string_lossy().to_string();
+            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                PathBuf::from(format!(r"\\{}", rest))
+            } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+                PathBuf::from(rest)
+            } else {
+                c
+            }
+        }
+        Err(_) => dir.to_path_buf(),
+    }
+}
+
+/// 删除目录前的安全校验：必须是真实目录、不是盘符根/用户目录本身、且含 MathCraft 文件
+fn safe_to_purge(dir: &Path) -> bool {
+    let canon = match fs::canonicalize(dir) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let depth = canon
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .count();
+    if depth < 1 {
+        return false;
+    }
+    for key in ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "SystemRoot"] {
+        if let Some(v) = env::var_os(key) {
+            if !v.is_empty() {
+                if let Ok(c) = fs::canonicalize(&v) {
+                    if c == canon {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    looks_like_uninstall_dir(&canon)
+}
+
 fn pause_if_needed(silent: bool) {
     if !silent {
         println!("\n按回车键退出…");
@@ -835,25 +1234,39 @@ fn wps_process_count() -> usize {
     procwin::count_by_name("wps.exe")
 }
 
-fn install(silent: bool) {
+fn install(silent: bool) -> i32 {
     println!("======================================================");
     println!(" MathCraft 公式编辑器 · WPS 文字加载项  安装程序 v{}", VERSION);
     println!("======================================================");
+    println!(
+        "用法：MathCraft-Setup-{}.exe [--silent] [--dir <安装目录>]（默认 {}）",
+        VERSION,
+        default_install_dir().display()
+    );
 
     let dir = install_dir();
     if dir.as_os_str().is_empty() {
-        ilog("[错误] 找不到 LOCALAPPDATA 环境变量，无法确定安装目录。");
-        println!("[错误] 找不到 LOCALAPPDATA 环境变量，无法确定安装目录。");
+        let msg = "[错误] 找不到 LOCALAPPDATA 环境变量，无法确定安装目录；请用 --dir 指定。";
+        ilog(msg);
+        eprintln!("{}", msg);
         pause_if_needed(silent);
-        return;
+        return 2;
     }
     ilog(&format!("安装目录：{}", dir.display()));
     println!("安装目录：{}", dir.display());
-    if let Err(e) = fs::create_dir_all(&dir) {
-        ilog(&format!("[错误] 创建安装目录失败：{}", e));
-        println!("[错误] 创建安装目录失败：{}", e);
-        pause_if_needed(silent);
-        return;
+
+    // 跨目录安装（旧安装目录与本次不同）：不擅自删除旧目录/用户数据，只提示位置
+    if let Some(old) = reg_get_str(UNINSTALL_KEY, "InstallLocation") {
+        let old_dir = PathBuf::from(old.trim());
+        if !old_dir.as_os_str().is_empty()
+            && old_dir.is_dir()
+            && normalize_lexical(&old_dir) != normalize_lexical(&dir)
+        {
+            ilog(&format!("检测到旧安装目录：{}（本次安装到 {}；旧目录保留不删）", old_dir.display(), dir.display()));
+            println!("[提示] 检测到旧安装目录：{}", old_dir.display());
+            println!("       本次将安装到：{}；旧目录不会自动删除（其中的配置/日志保留）。", dir.display());
+            println!("       确认新版本正常后可手动删除旧目录；卸载请用新目录里的「卸载MathCraft.cmd」或系统「设置 → 应用」里的卸载入口。");
+        }
     }
 
     // 停掉旧服务，避免文件占用/端口冲突；并清理旧版 FormulaPad 的自启项与目录
@@ -889,7 +1302,7 @@ fn install(silent: bool) {
             set_progress(2, PROG_PERCENT.load(Ordering::Relaxed), &format!("安装失败：{}", e));
             println!("[错误] {}", e);
             pause_if_needed(silent);
-            return;
+            return 1;
         }
         let pct = 8 + (((idx + 1) * 54) / total_files) as u32;
         set_progress(2, pct.min(62), &format!("正在释放程序文件（{}/{}）…", idx + 1, total_files));
@@ -944,7 +1357,7 @@ fn install(silent: bool) {
         Err(e) => {
             println!("[错误] {}", e);
             pause_if_needed(silent);
-            return;
+            return 1;
         }
     }
 
@@ -981,7 +1394,7 @@ fn install(silent: bool) {
         if spawned.is_err() {
             println!("[错误] 启动本地服务失败：{}", svc.display());
             pause_if_needed(silent);
-            return;
+            return 1;
         }
     }
     if wait_health(6000) {
@@ -1021,12 +1434,38 @@ fn install(silent: bool) {
     println!("卸载：Windows「设置 → 应用 → 已安装的应用」→ MathCraft 公式编辑器；");
     println!("      或运行 {}（也可 MathCraft-Setup-{}.exe --uninstall）", dir.join(UNINSTALL_CMD).display(), VERSION);
     pause_if_needed(silent);
+    0
 }
 
-fn uninstall(silent: bool) {
+/// 卸载清理辅助：把批处理脚本写到 %TEMP% 的 .cmd 文件，再用 `cmd /c <文件>` 运行
+/// （用于安装器退出后删除自身/临时副本；脚本写文件可避免 cmd /c 命令行引号转义问题）
+fn spawn_delayed_delete(body: &str, tmp: &Path) -> bool {
+    let bat = tmp.join(format!("mathcraft-uninst-{}.cmd", std::process::id()));
+    if fs::write(&bat, body.as_bytes()).is_err() {
+        return false;
+    }
+    Command::new("cmd.exe")
+        .arg("/c")
+        .arg(&bat)
+        .current_dir(tmp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .is_ok()
+}
+
+fn uninstall(silent: bool) -> i32 {
     println!("======================================================");
     println!(" MathCraft 公式编辑器 v{}  卸载程序", VERSION);
     println!("======================================================");
+    // 卸载目标目录在 main 里已按「--dir → 自身位置 → 已登记 InstallLocation → 默认」解析好（在注销登记之前）；
+    // 若登记/传入的是联接（Junction），卸载其指向的真实目录，最后把链接本身也删掉。
+    let raw_dir = install_dir();
+    let dir = real_path_if_link(&raw_dir);
+    let link_to_remove = if dir != raw_dir { Some(raw_dir.clone()) } else { None };
+    println!("卸载目录：{}", dir.display());
     stop_service();
     remove_autostart();
     let sc_ok = remove_shortcuts();
@@ -1035,12 +1474,25 @@ fn uninstall(silent: bool) {
     if sc_ok {
         println!("已删除桌面与开始菜单快捷方式。");
     }
-    let dir = install_dir();
     let cur = env::current_exe().ok();
-    if cur.is_none() || fs::canonicalize(&dir).is_err() {
+    if dir.as_os_str().is_empty() || cur.is_none() || fs::canonicalize(&dir).is_err() {
         println!("已停止本地服务、删除开机自启并清理 publish.xml。");
+        if let Some(l) = &link_to_remove {
+            let _ = fs::remove_dir(l);
+        }
         pause_if_needed(silent);
-        return;
+        return 0;
+    }
+    if !safe_to_purge(&dir) {
+        println!(
+            "[警告] 目录里没有 MathCraft 程序文件，为安全起见未删除目录：{}（已清理服务/自启/加载项登记）",
+            dir.display()
+        );
+        if let Some(l) = &link_to_remove {
+            let _ = fs::remove_dir(l);
+        }
+        pause_if_needed(silent);
+        return 0;
     }
     // 清掉安装目录内容（若当前 exe 正在目录内，先留它自己，退出后由 cmd 延迟删除整个目录）
     let cur_path = cur.unwrap();
@@ -1060,8 +1512,11 @@ fn uninstall(silent: bool) {
         }
     }
     if running_inside {
-        // 安装器自己正在安装目录里运行：先切走工作目录，把自身改名移到临时目录，
-        // 这样安装目录可立即删除；临时里的旧 exe 尝试退出后删除/重启后删除。
+        // 安装器自身正在安装目录里运行：退出前无法删除自己。
+        // 同盘可把自身改名挪到 %TEMP% 后立即删目录，再让批处理延迟删除临时文件；
+        // 跨盘（安装目录在 E: 而 %TEMP% 在 C:）无法 rename，则把「删自身 + 删空目录」交给
+        // %TEMP% 下的批处理在本进程退出后执行。批处理内容写到 .cmd 文件里再 cmd /c 运行，
+        // 避免把带引号的复杂命令行直接塞进 cmd /c 参数时的转义问题。
         let tmp = env::temp_dir();
         let tmp_w = wide(&tmp.to_string_lossy());
         unsafe {
@@ -1070,30 +1525,43 @@ fn uninstall(silent: bool) {
         let tmp_target = tmp.join(format!("MathCraft-Setup-old-{}.tmp", std::process::id()));
         if fs::rename(&cur_path, &tmp_target).is_ok() {
             let _ = fs::remove_dir_all(&dir);
-            let _ = Command::new("cmd")
-                .args(["/c", &format!("ping -n 2 127.0.0.1 >nul & del /f /q \"{}\"", tmp_target.display())])
-                .current_dir(&tmp)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
+            let body = format!(
+                "@echo off\r\nping -n 2 127.0.0.1 >nul\r\nfor /L %%i in (1,1,20) do (\r\n  del /f /q \"{p}\" >nul 2>&1\r\n  if not exist \"{p}\" goto done\r\n  ping -n 2 127.0.0.1 >nul\r\n)\r\n:done\r\ndel /f /q \"%~f0\" >nul 2>&1\r\n",
+                p = tmp_target.display()
+            );
+            let delayed = spawn_delayed_delete(&body, &tmp);
             let tmp_target_w = wide(&tmp_target.to_string_lossy());
             unsafe {
-                MoveFileExW(tmp_target_w.as_ptr(), std::ptr::null(), 4); // MOVEFILE_DELAY_UNTIL_REBOOT
+                MoveFileExW(tmp_target_w.as_ptr(), std::ptr::null(), 4); // MOVEFILE_DELAY_UNTIL_REBOOT 兜底
             }
+            let _ = delayed;
             println!("已卸载并删除安装目录：{}", dir.display());
         } else {
-            println!("已卸载：服务已停止、开机自启与 publish.xml 条目已移除。");
-            println!("请手动删除安装目录：{}", dir.display());
+            let body = format!(
+                "@echo off\r\nping -n 2 127.0.0.1 >nul\r\nfor /L %%i in (1,1,40) do (\r\n  del /f /q \"{cur}\" >nul 2>&1\r\n  rmdir \"{dir}\" >nul 2>&1\r\n  if not exist \"{cur}\" goto done\r\n  ping -n 2 127.0.0.1 >nul\r\n)\r\n:done\r\ndel /f /q \"%~f0\" >nul 2>&1\r\n",
+                cur = cur_path.display(),
+                dir = dir.display()
+            );
+            if spawn_delayed_delete(&body, &tmp) {
+                println!("已卸载：安装目录内容已清理，安装器自身与空目录将在本进程退出后自动删除：{}", dir.display());
+            } else {
+                println!("已卸载：服务已停止、开机自启与 publish.xml 条目已移除。");
+                println!("请手动删除安装目录：{}", dir.display());
+            }
         }
     } else {
         let _ = fs::remove_dir_all(&dir);
         println!("已卸载并删除安装目录：{}", dir.display());
     }
+    if let Some(l) = &link_to_remove {
+        if fs::remove_dir(l).is_ok() {
+            println!("已删除安装目录的联接（链接本身）：{}", l.display());
+        }
+    }
     println!("已移除：本地服务与开机自启、publish.xml 里的 MathCraftWps 条目、系统卸载入口");
     println!("原 WPS 加载项配置备份保留在：{}", publish_dir().join("publish.xml.bak-mathcraft").display());
     pause_if_needed(silent);
+    0
 }
 
 fn main() {
@@ -1106,7 +1574,7 @@ fn main() {
     let uninstall_mode = args
         .iter()
         .any(|a| a == "--uninstall" || a == "/uninstall" || a == "-u");
-    ilog(&format!(
+    let started = format!(
         "安装器启动 v{} pid={} 参数={:?} from={} exe={} cwd={}",
         VERSION,
         std::process::id(),
@@ -1114,11 +1582,293 @@ fn main() {
         env::var("MATHCRAFT_UPDATE_FROM").unwrap_or_default(),
         env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         env::current_dir().map(|p| p.display().to_string()).unwrap_or_default()
-    ));
-    if uninstall_mode {
-        uninstall(silent);
+    );
+    let usage = format!(
+        "用法：MathCraft-Setup-{}.exe [--silent] [--dir <安装目录>]    或    MathCraft-Setup-{}.exe --uninstall [--silent]",
+        VERSION, VERSION
+    );
+    let dir_arg = match parse_dir_arg(&args) {
+        Ok(v) => v,
+        Err(e) => {
+            println!("{}", started);
+            eprintln!("[错误] {}", e);
+            println!("{}", usage);
+            std::process::exit(2);
+        }
+    };
+    let cwd = env::current_dir().unwrap_or_default();
+    let exe = env::current_exe().unwrap_or_default();
+    let default_dir = default_install_dir();
+    let registered = reg_get_str(UNINSTALL_KEY, "InstallLocation");
+    let code = if uninstall_mode {
+        match choose_uninstall_dir(dir_arg.as_deref(), &cwd, &exe, registered.as_deref(), &default_dir) {
+            Ok((dir, src)) => {
+                set_target_dir(&dir);
+                ilog(&started);
+                ilog(&format!("卸载目录：{}（来源：{}）", dir.display(), src.label()));
+                uninstall(silent)
+            }
+            Err(e) => {
+                println!("{}", started);
+                eprintln!("[错误] {}", e);
+                println!("{}", usage);
+                2
+            }
+        }
     } else {
-        install(silent);
-    }
+        let chosen = choose_install_dir(dir_arg.as_deref(), &cwd, &exe, registered.as_deref(), &default_dir);
+        match chosen {
+            Ok((dir, src)) => {
+                // 指向旧的联接（Junction）时解析到真实目录，避免把登记路径写成链接
+                let real = real_path_if_link(&dir);
+                let dir = if real != dir {
+                    println!("[提示] {} 是链接/联接，实际安装到其指向的目录：{}", dir.display(), real.display());
+                    real
+                } else {
+                    dir
+                };
+                if let Err(e) = prepare_install_dir(&dir) {
+                    println!("{}", started);
+                    eprintln!("[错误] {}", e);
+                    println!("{}", usage);
+                    std::process::exit(1);
+                }
+                set_target_dir(&dir);
+                ilog(&started);
+                ilog(&format!("安装目录：{}（来源：{}）", dir.display(), src.label()));
+                install(silent)
+            }
+            Err(e) => {
+                println!("{}", started);
+                eprintln!("[错误] {}", e);
+                println!("{}", usage);
+                2
+            }
+        }
+    };
     ilog("安装器退出");
+    std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn mk(p: &Path) {
+        fs::create_dir_all(p).unwrap();
+    }
+
+    fn touch(p: &Path) {
+        if let Some(par) = p.parent() {
+            fs::create_dir_all(par).unwrap();
+        }
+        fs::write(p, b"x").unwrap();
+    }
+
+    #[test]
+    fn parse_dir_arg_supports_both_forms_and_rejects_bad_values() {
+        assert_eq!(parse_dir_arg(&sv(&[])).unwrap(), None);
+        assert_eq!(parse_dir_arg(&sv(&["--silent", "--uninstall"])).unwrap(), None);
+        assert_eq!(
+            parse_dir_arg(&sv(&["--dir", r"E:\_apps\MathCraft"])).unwrap().as_deref(),
+            Some(r"E:\_apps\MathCraft")
+        );
+        assert_eq!(
+            parse_dir_arg(&sv(&["--silent", "--dir", r"E:\a b\MathCraft", "--uninstall"]))
+                .unwrap()
+                .as_deref(),
+            Some(r"E:\a b\MathCraft")
+        );
+        assert_eq!(
+            parse_dir_arg(&sv(&[r"--dir=E:\_apps\MathCraft"])).unwrap().as_deref(),
+            Some(r"E:\_apps\MathCraft")
+        );
+        // 多次 --dir：最后一次生效
+        assert_eq!(parse_dir_arg(&sv(&["--dir", r"D:\x", r"--dir=E:\y"])).unwrap().as_deref(), Some(r"E:\y"));
+        // 缺值 \ 空值 \ 后面跟的是另一个选项 → 中文报错
+        let e1 = parse_dir_arg(&sv(&["--dir"])).unwrap_err();
+        assert!(e1.contains("--dir") && e1.contains("路径"), "{}", e1);
+        let e2 = parse_dir_arg(&sv(&["--dir", "--silent"])).unwrap_err();
+        assert!(e2.contains("--dir"), "{}", e2);
+        let e3 = parse_dir_arg(&sv(&["--dir="])).unwrap_err();
+        assert!(e3.contains("--dir="), "{}", e3);
+        assert!(parse_dir_arg(&sv(&["--dir=   "])).is_err());
+    }
+
+    #[test]
+    fn resolve_target_path_abs_rel_and_invalid() {
+        let cwd = Path::new(r"E:\work\sub");
+        assert_eq!(resolve_target_path(r"E:\_apps\MathCraft", cwd).unwrap(), PathBuf::from(r"E:\_apps\MathCraft"));
+        assert_eq!(resolve_target_path(r"E:\_apps\MathCraft\", cwd).unwrap(), PathBuf::from(r"E:\_apps\MathCraft"));
+        assert_eq!(resolve_target_path(r"E:\apps\x", cwd).unwrap(), PathBuf::from(r"E:\apps\x"));
+        assert_eq!(resolve_target_path(r"..\other", cwd).unwrap(), PathBuf::from(r"E:\work\other"));
+        assert_eq!(resolve_target_path(r"rel\dir", cwd).unwrap(), PathBuf::from(r"E:\work\sub\rel\dir"));
+        assert_eq!(resolve_target_path(r".\a\..\b", cwd).unwrap(), PathBuf::from(r"E:\work\sub\b"));
+        // 非法：空、控制字符、Windows 禁用字符、盘符根、盘符相对路径
+        assert!(resolve_target_path("   ", cwd).is_err());
+        let ctrl = char::from_u32(7).unwrap();
+        let bad_ctrl = format!("E:{}bad{}name", ctrl, ctrl);
+        assert!(resolve_target_path(&bad_ctrl, cwd).is_err());
+        for ch in ['<', '>', '"', '|', '?', '*'] {
+            let p = format!(r"E:\bad{}name", ch);
+            let e = resolve_target_path(&p, cwd).unwrap_err();
+            assert!(e.contains("非法") || e.contains("不允许"), "{}", e);
+        }
+        let er = resolve_target_path(r"E:\", cwd).unwrap_err();
+        assert!(er.contains("根目录"), "{}", er);
+        let ed = resolve_target_path(r"E:foo", cwd).unwrap_err();
+        assert!(ed.contains("盘符") || ed.contains("完整路径"), "{}", ed);
+    }
+
+    #[test]
+    fn choose_install_dir_priority() {
+        let root = std::env::temp_dir().join(format!("mc_dirsel_inst_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let custom = root.join("custom").join("MathCraft");
+        touch(&custom.join(SERVICE_EXE));
+        touch(&custom.join("updates").join("MathCraft-Setup-9.9.9.exe"));
+        let default_dir = root.join("default").join("MathCraft");
+        let elsewhere = root.join("downloads").join("MathCraft-Setup-9.9.9.exe");
+        touch(&elsewhere);
+        let reg = custom.to_string_lossy().to_string();
+        let cwd = root.clone();
+
+        // 1) 显式 --dir 最优先（即使已有登记目录）
+        let (d, s) = choose_install_dir(Some(r"rel\dir"), &cwd, &elsewhere, Some(&reg), &default_dir).unwrap();
+        assert_eq!(d, normalize_lexical(&cwd.join(r"rel\dir")));
+        assert_eq!(s, DirSource::Explicit);
+
+        // 2) 安装器位于 <dir>\updates\ 且 <dir> 含服务 exe → 自身位置推断（优先于登记）
+        let exe_upd = custom.join("updates").join("MathCraft-Setup-9.9.9.exe");
+        let (d, s) = choose_install_dir(None, &cwd, &exe_upd, None, &default_dir).unwrap();
+        assert_eq!(d, custom);
+        assert_eq!(s, DirSource::SelfLocation);
+
+        // 2b) 安装器就在安装目录内（服务 exe 同目录）
+        let exe_in = custom.join("MathCraft-Setup-9.9.9.exe");
+        let (d, s) = choose_install_dir(None, &cwd, &exe_in, None, &default_dir).unwrap();
+        assert_eq!(d, custom);
+        assert_eq!(s, DirSource::SelfLocation);
+
+        // 3) 安装器在别处（下载目录），登记了有效 InstallLocation → 沿用登记目录（旧版服务不带 --dir 也能装回原目录）
+        let (d, s) = choose_install_dir(None, &cwd, &elsewhere, Some(&reg), &default_dir).unwrap();
+        assert_eq!(d, custom);
+        assert_eq!(s, DirSource::Registered);
+
+        // 4) 登记目录不存在 \ 不像安装目录 → 默认 %LOCALAPPDATA%\MathCraft
+        let missing = root.join("gone").to_string_lossy().to_string();
+        let (d, s) = choose_install_dir(None, &cwd, &elsewhere, Some(&missing), &default_dir).unwrap();
+        assert_eq!(d, default_dir);
+        assert_eq!(s, DirSource::Default);
+        let plain = root.join("plain");
+        mk(&plain);
+        let plain_s = plain.to_string_lossy().to_string();
+        let (d, s) = choose_install_dir(None, &cwd, &elsewhere, Some(&plain_s), &default_dir).unwrap();
+        assert_eq!(d, default_dir);
+        assert_eq!(s, DirSource::Default);
+
+        // 5) 全新安装（无登记、安装器在下载目录）→ 默认目录，保持旧版行为
+        let (d, s) = choose_install_dir(None, &cwd, &elsewhere, None, &default_dir).unwrap();
+        assert_eq!(d, default_dir);
+        assert_eq!(s, DirSource::Default);
+
+        // 6) 无 LOCALAPPDATA（默认目录为空）且无 --dir \ 无登记 → 中文报错
+        let e = choose_install_dir(None, &cwd, &elsewhere, None, Path::new("")).unwrap_err();
+        assert!(e.contains("--dir"), "{}", e);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn choose_uninstall_dir_priority_and_safety() {
+        let root = std::env::temp_dir().join(format!("mc_dirsel_uninst_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let custom = root.join("custom").join("mc");
+        touch(&custom.join(SERVICE_EXE));
+        touch(&custom.join(UNINSTALL_CMD));
+        let default_dir = root.join("default").join("MathCraft");
+        let elsewhere = root.join("downloads").join("MathCraft-Setup-9.9.9.exe");
+        touch(&elsewhere);
+        let reg = custom.to_string_lossy().to_string();
+        let cwd = root.clone();
+
+        // 1) 显式 --dir
+        let (d, s) = choose_uninstall_dir(Some(r"D:\x"), &cwd, &elsewhere, Some(&reg), &default_dir).unwrap();
+        assert_eq!(d, PathBuf::from(r"D:\x"));
+        assert_eq!(s, DirSource::Explicit);
+
+        // 2) 自身位置（安装目录里的 Setup 副本 \ 卸载 cmd 调的 Setup）
+        let exe_in = custom.join("MathCraft-Setup-9.9.9.exe");
+        let (d, s) = choose_uninstall_dir(None, &cwd, &exe_in, None, &default_dir).unwrap();
+        assert_eq!(d, custom);
+        assert_eq!(s, DirSource::SelfLocation);
+
+        // 2b) <dir>\updates\ 里的安装包
+        let exe_upd = custom.join("updates").join("MathCraft-Setup-9.9.9.exe");
+        let (d, s) = choose_uninstall_dir(None, &cwd, &exe_upd, None, &default_dir).unwrap();
+        assert_eq!(d, custom);
+        assert_eq!(s, DirSource::SelfLocation);
+
+        // 3) 安装器在别处（如临时目录\下载目录）→ 读已登记的 InstallLocation（自定义目录，不是 LOCALAPPDATA）
+        let (d, s) = choose_uninstall_dir(None, &cwd, &elsewhere, Some(&reg), &default_dir).unwrap();
+        assert_eq!(d, custom);
+        assert_eq!(s, DirSource::Registered);
+
+        // 4) 登记不存在 → 默认；且默认目录里没有 MathCraft 文件时 safe_to_purge=false（不会误删）
+        let missing = root.join("gone").to_string_lossy().to_string();
+        let (d, s) = choose_uninstall_dir(None, &cwd, &elsewhere, Some(&missing), &default_dir).unwrap();
+        assert_eq!(d, default_dir);
+        assert_eq!(s, DirSource::Default);
+        assert!(!safe_to_purge(&default_dir));
+
+        // 5) 离线 zip 解压出来的下载目录（只有 Setup + cli + 说明）绝不能被当成安装目录
+        let zipdir = root.join("offline_zip");
+        touch(&zipdir.join("MathCraft-Setup-1.8.5.exe"));
+        touch(&zipdir.join("mathcraft-cli.exe"));
+        touch(&zipdir.join("使用说明.txt"));
+        assert!(!looks_like_uninstall_dir(&zipdir));
+        assert!(!safe_to_purge(&zipdir));
+
+        // 6) 真实安装目录可安全清除；盘符根\用户目录不可
+        assert!(looks_like_uninstall_dir(&custom));
+        assert!(safe_to_purge(&custom));
+        if let Some(la) = env::var_os("LOCALAPPDATA") {
+            assert!(!safe_to_purge(Path::new(&la)));
+        }
+
+        // 7) 有 addon\taskpane.html + Setup 副本（服务\托盘\卸载脚本缺失的残缺安装）也算安装目录
+        let broken = root.join("broken");
+        touch(&broken.join("addon").join("taskpane.html"));
+        touch(&broken.join("MathCraft-Setup-1.8.5.exe"));
+        assert!(looks_like_uninstall_dir(&broken));
+        assert!(safe_to_purge(&broken));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_install_dir_checks_file_conflict_and_writability() {
+        let root = std::env::temp_dir().join(format!("mc_prepdir_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        mk(&root);
+        // 被同名文件占用 → 中文报错
+        let blocked = root.join("blocked");
+        fs::write(&blocked, b"x").unwrap();
+        let e = prepare_install_dir(&blocked).unwrap_err();
+        assert!(e.contains("占用"), "{}", e);
+        // 正常路径：创建目录、探测文件已清理、updates 已建
+        let ok = root.join("ok").join("MathCraft");
+        prepare_install_dir(&ok).unwrap();
+        assert!(ok.is_dir());
+        assert!(ok.join("updates").is_dir());
+        let leftovers = fs::read_dir(&ok).unwrap().filter(|e| {
+            e.as_ref().map(|e| e.file_name().to_string_lossy().starts_with(".mathcraft-write-test")).unwrap_or(false)
+        }).count();
+        assert_eq!(leftovers, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

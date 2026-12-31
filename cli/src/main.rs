@@ -28,7 +28,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.8.4";
+const VERSION: &str = "1.8.5";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -1480,11 +1480,13 @@ fn cmd_doctor(a: &Args) -> Result<Value, String> {
     lines.push(format!("MathCraft 诊断报告  （mathcraft-cli {}，{}）", VERSION, fmt_ts(cli_now())));
 
     // 1) 本地服务与 /diag
+    // 安装目录可自定义（--dir）：/diag 不可用时按 CLI 自身所在目录（CLI 与安装目录同级）推断，
+    // 不再假设 %LOCALAPPDATA%\MathCraft
     let base_dir = diag
         .as_ref()
         .and_then(|d| d.get("baseDir").and_then(|v| v.as_str()))
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("MathCraft"));
+        .unwrap_or_else(default_base_dir);
     let svc_ok = diag.is_some();
     if let Some(d) = &diag {
         lines.push(format!(
@@ -1502,7 +1504,10 @@ fn cmd_doctor(a: &Args) -> Result<Value, String> {
         } else {
             lines.push("【服务】❌ 127.0.0.1:8799 连不上（/health 与 /diag 均失败）".to_string());
             problems.push("本地服务未运行".to_string());
-            conclusion = "❌ 本地服务未运行：请先运行 %LOCALAPPDATA%\\MathCraft\\mathcraft-service.exe（或重新运行安装包），再重试。".to_string();
+            conclusion = format!(
+                "❌ 本地服务未运行：请先运行 {}（或重新运行安装包），再重试。",
+                base_dir.join("mathcraft-service.exe").display()
+            );
         }
     }
 
@@ -1744,10 +1749,11 @@ fn cmd_doctor(a: &Args) -> Result<Value, String> {
                     cur, latest, st, extra, pid_txt
                 ));
                 let setup = u.get("installerPath").and_then(|v| v.as_str()).unwrap_or("");
+                let dir_hint = base_dir.display().to_string();
                 let setup_hint = if setup.is_empty() {
-                    "updates 文件夹里的 MathCraft-Setup-<最新版>.exe".to_string()
+                    format!("updates 文件夹里的 MathCraft-Setup-<最新版>.exe --silent --dir \"{}\"", dir_hint)
                 } else {
-                    format!("\"{}\"", setup)
+                    format!("\"{}\" --silent --dir \"{}\"", setup, dir_hint)
                 };
                 if st == "error" {
                     let msg = u.get("message").and_then(|v| v.as_str()).unwrap_or("");
@@ -1760,20 +1766,21 @@ fn cmd_doctor(a: &Args) -> Result<Value, String> {
                     upd_problem = Some(match kind {
                         "check" => "检查更新失败（GitHub API 限流或网络不通；不代表已是最新版本，稍后重试即可，不影响已安装版本）".to_string(),
                         "download" => "下载更新失败（不影响已安装版本；可稍后重试下载）".to_string(),
-                        "install" => "更新安装失败（可按提示手动运行 updates 里的 Setup 安装包 --silent）".to_string(),
+                        "install" => "更新安装失败（可按提示手动运行 updates 里的 Setup 安装包 --silent --dir <安装目录>）".to_string(),
                         "config" => "更新设置保存失败（请重试或检查 update.json 权限）".to_string(),
                         _ => "更新出错（请查看错误信息后重试；不影响已安装版本）".to_string(),
                     });
                 } else if st == "installing" && age >= 25 {
                     lines.push(format!(
-                        "    注意：更新停在「正在安装」已 {}，安装器可能已退出（可先看 %LOCALAPPDATA%\\MathCraft\\updates\\install.log）；请手动运行 {} --silent，或重新运行 updates 里的安装包",
+                        "    注意：更新停在「正在安装」已 {}，安装器可能已退出（可先看 {}）；请手动运行 {}，或重新运行 updates 里的安装包",
                         fmt_age(age),
+                        base_dir.join("updates").join("install.log").display(),
                         setup_hint
                     ));
                     upd_problem = Some("更新停在正在安装，安装器可能已退出，可手动运行 updates 里的安装包".to_string());
                 } else if st == "installing" {
                     lines.push(format!(
-                        "    正在安装：若长时间（>25 秒）无变化，可手动运行 {} --silent（日志见 updates\\install.log）",
+                        "    正在安装：若长时间（>25 秒）无变化，可手动运行 {}（日志见 updates\\install.log）",
                         setup_hint
                     ));
                 }
@@ -1832,17 +1839,18 @@ fn fmt_age(secs: i64) -> String {
 
 // ---------------- pane（独立入口：不依赖功能区） ----------------
 
+/// CLI 与安装目录同级：/diag 不可用时按 CLI 自身所在目录推断安装目录（安装目录可自定义，不假设 %LOCALAPPDATA%\MathCraft）
+fn default_base_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 本地服务只取 CLI 同目录（安装目录可自定义；不再回退到 %LOCALAPPDATA%\MathCraft）
 fn service_exe_candidates() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(d) = exe.parent() {
-            v.push(d.join("mathcraft-service.exe"));
-        }
-    }
-    if let Ok(la) = std::env::var("LOCALAPPDATA") {
-        v.push(PathBuf::from(la).join("MathCraft").join("mathcraft-service.exe"));
-    }
-    v
+    vec![default_base_dir().join("mathcraft-service.exe")]
 }
 
 fn cmd_pane(a: &Args) -> Result<Value, String> {

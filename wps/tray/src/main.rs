@@ -187,12 +187,9 @@ fn app_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// 本地服务只取托盘 exe 同目录（安装目录可自定义，不再假设 %LOCALAPPDATA%\MathCraft）
 fn service_exe_candidates() -> Vec<PathBuf> {
-    let mut v = vec![app_dir().join("mathcraft-service.exe")];
-    if let Ok(la) = std::env::var("LOCALAPPDATA") {
-        v.push(PathBuf::from(la).join("MathCraft").join("mathcraft-service.exe"));
-    }
-    v
+    vec![app_dir().join("mathcraft-service.exe")]
 }
 
 fn icon_path() -> Option<PathBuf> {
@@ -262,11 +259,10 @@ fn open_url(url: &str, width: u32, height: u32, profile: &str) {
             "--disable-background-networking".to_string(),
             "--disable-features=msEdgeOnRamp,msEdgeFRE,msEdgeSyncPromo,msEdgeSidebarV2".to_string(),
         ];
-        if let Ok(la) = std::env::var("LOCALAPPDATA") {
-            let dir = PathBuf::from(la).join("MathCraft").join(profile);
-            let _ = std::fs::create_dir_all(&dir);
-            args.push(format!("--user-data-dir={}", dir.display()));
-        }
+        // Edge 专属配置目录放在安装目录（托盘 exe 同目录）下，不假设 %LOCALAPPDATA%\MathCraft
+        let dir = app_dir().join(profile);
+        let _ = std::fs::create_dir_all(&dir);
+        args.push(format!("--user-data-dir={}", dir.display()));
         cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
