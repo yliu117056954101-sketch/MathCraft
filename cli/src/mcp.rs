@@ -89,7 +89,7 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                     "protocolVersion": requested,
                     "capabilities": { "tools": { "listChanged": false } },
                     "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": "MathCraft 无窗口公式工具（直接读写 .docx，不启动 WPS）。只读工具：mathcraft_list / mathcraft_check / mathcraft_render；写入工具：mathcraft_number（编号重排）/ mathcraft_refs（刷新引用）/ mathcraft_tex2formula（正文 LaTeX 定界符转公式）。写入工具默认只写 out 指定的新文件，只有显式 inPlace=true 才覆盖原文档；建议先对副本或先 dryRun=true 预检。"
+                    "instructions": "MathCraft 无窗口公式工具（直接读写 .docx，不启动 WPS）。只读工具：mathcraft_list / mathcraft_check / mathcraft_render；写入工具：mathcraft_number（编号重排）/ mathcraft_refs（刷新引用）/ mathcraft_tex2formula（正文 LaTeX 定界符转公式，默认写 SVG 矢量 + PNG 兜底，vector=false 只写 PNG）。写入工具默认只写 out 指定的新文件，只有显式 inPlace=true 才覆盖原文档；建议先对副本或先 dryRun=true 预检。"
                 }),
             ))
         }
@@ -212,12 +212,13 @@ pub fn tool_defs() -> Vec<Value> {
         ),
         tool_schema(
             "mathcraft_tex2formula",
-            "扫描 .docx 正文文本里的 LaTeX 定界符（$…$ / $$…$$ / \\(…\\) / \\[…\\]）批量转成公式图片。写入类：默认写 out 新文件，inPlace=true 才覆盖；dryRun=true 仅预检。",
+            "扫描 .docx 正文文本里的 LaTeX 定界符（$…$ / $$…$$ / \\(…\\) / \\[…\\]）批量转成公式图片。默认写 SVG 矢量（a:blip 内 asvg:svgBlip）+ 同名 PNG 兜底；vector=false 只写 PNG。写入类：默认写 out 新文件，inPlace=true 才覆盖；dryRun=true 仅预检。",
             json!({
                 "docx": docx_prop,
                 "out": out_prop,
                 "inPlace": inplace_prop,
                 "size": { "type": "number", "default": 12, "description": "字号（磅，5~96）" },
+                "vector": { "type": "boolean", "default": true, "description": "true（默认）=写入 SVG 矢量 + PNG 兜底；false=只写 PNG（等价 CLI --no-vector）" },
                 "dryRun": dry_prop
             }),
             &["docx"],
@@ -364,6 +365,14 @@ pub fn build_cli_args(name: &str, args: &Value) -> Result<Vec<String>, String> {
                 a.push("--size".into());
                 a.push(sz);
             }
+            // 1.8.6 起 CLI 默认写 SVG + PNG 兜底；显式 vector=true/false 映射为 --vector / --no-vector
+            if args.get("vector").is_some() {
+                if get_bool(args, "vector") {
+                    a.push("--vector".into());
+                } else {
+                    a.push("--no-vector".into());
+                }
+            }
         }
         _ => return Err(format!("未知工具：{}", name)),
     }
@@ -503,6 +512,11 @@ mod tests {
         let num = tools.iter().find(|t| t["name"] == "mathcraft_number").unwrap();
         assert!(num["annotations"].is_null(), "写入工具不标 readOnlyHint");
         assert!(num["inputSchema"]["properties"]["inPlace"].is_object());
+        // 1.8.6：tex2formula 默认写矢量；MCP Schema 暴露 vector（默认 true）
+        let t2f = tools.iter().find(|t| t["name"] == "mathcraft_tex2formula").unwrap();
+        assert_eq!(t2f["inputSchema"]["properties"]["vector"]["type"], "boolean");
+        assert_eq!(t2f["inputSchema"]["properties"]["vector"]["default"], true);
+        assert!(t2f["description"].as_str().unwrap().contains("SVG"));
     }
 
     #[test]
@@ -576,6 +590,12 @@ mod tests {
         let a = build_cli_args("mathcraft_tex2formula", &json!({"docx":"a.docx","out":"b.docx","size":11})).unwrap();
         assert_eq!(&a[..4], &["tex2formula", "--docx", "a.docx", "--out"]);
         assert!(a.windows(2).any(|w| w == ["--size", "11"]));
+        // 1.8.6：不传 vector 时沿用 CLI 默认（不追加任何开关）；vector=true → --vector；false → --no-vector
+        assert!(!a.contains(&"--vector".to_string()) && !a.contains(&"--no-vector".to_string()));
+        let av = build_cli_args("mathcraft_tex2formula", &json!({"docx":"a.docx","out":"b.docx","vector":true})).unwrap();
+        assert!(av.contains(&"--vector".to_string()) && !av.contains(&"--no-vector".to_string()));
+        let ap = build_cli_args("mathcraft_tex2formula", &json!({"docx":"a.docx","out":"b.docx","vector":false})).unwrap();
+        assert!(ap.contains(&"--no-vector".to_string()) && !ap.contains(&"--vector".to_string()));
         // list / check
         let a = build_cli_args("mathcraft_check", &json!({"docx":"a.docx"})).unwrap();
         assert_eq!(a, vec!["list", "--docx", "a.docx"]);

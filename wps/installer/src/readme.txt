@@ -1,5 +1,18 @@
 MathCraft 公式编辑器 · WPS 文字加载项
-版本 1.8.5 · Windows 64 位 · 离线安装包
+版本 1.8.6 · Windows 64 位 · 离线安装包
+
+1.8.6 更新要点（写公式默认使用 SVG 矢量：CLI 默认写 SVG + PNG 兜底）
+  · mathcraft-cli 的 insert / replace / redraw / retex / tex2formula 默认即写矢量：同时在
+    word/media/ 写入 SVG（a:blip 内 asvg:svgBlip 扩展，Word 2016+ 等支持 SVG 的阅读器按矢量
+    显示，导出 PDF 不再被降采样发虚）与同名 PNG 兜底（不认 SVG 的旧版/阅读器自动回退 PNG）。
+  · 新增 --no-vector：显式退回只写 PNG（旧流程）；原 --vector 参数保留兼容（1.8.6 起默认已开，
+    可省略）。render 命令行为不变：仍默认输出 PNG，只有加 --svg 才输出 SVG。
+  · 既有能力不变：alt 元数据 formula:v1（wp:docPr 与 pic:cNvPr 的 descr/title 四处同写）、
+    公式 run 的基线 w:position、公式编号与引用、warnings/unknownCommands、out/in-place/dry-run 照旧。
+  · WPS 任务窗格仍写入 PNG：WPS 的 InlineShapes.AddPicture 不支持 SVG，加载项 JS 接口也不能
+    直接改写当前文档的 OOXML 部件（asvg:svgBlip），因此任务窗格内的默认矢量写入尚未实现；
+    需要矢量公式请用 mathcraft-cli 处理磁盘上的 .docx（建议先关闭 WPS 里的该文档或另存副本）。
+  · 其余功能与 1.8.5 相同。
 
 1.8.5 更新要点（安装器支持 --dir 指定安装目录；自动更新/卸载全链路按真实安装目录）
   · 安装器新增 --dir <目录> 与 --dir=<目录>：可把 MathCraft 装到任意目录（如 E:\_apps\MathCraft）；
@@ -521,7 +534,7 @@ MathCraft 公式编辑器 · WPS 文字加载项
 3. 看到「安装完成」后按回车退出。
 
 安装到指定目录（1.8.5 起）：
-  · 命令行：MathCraft-Setup-1.8.5.exe --silent --dir E:\_apps\MathCraft
+  · 命令行：MathCraft-Setup-1.8.6.exe --silent --dir E:\_apps\MathCraft
     也支持 --dir=E:\_apps\MathCraft；相对路径按当前工作目录解析成绝对路径。
   · 路径非法（空、含 < > " | ? * 等字符、盘符根目录如 E:\）或不可写时，中文报错并以非 0 退出码结束。
   · 不带 --dir 时保持旧默认：全新安装装到 %LOCALAPPDATA%\MathCraft；
@@ -571,8 +584,9 @@ MathCraft 公式编辑器 · WPS 文字加载项
   \right 等），此时「确定」不可点，避免把半成品插进文档。
 · 若选中的是整段文字（含多张公式），编辑器不会乱猜、不会覆盖当前内容；
   单击具体某一张公式即可切换。
-· 确定写回后文档里的公式是图片，替代文字（descr/title）保存 `formula:v1:...`
-  源码，与 WordCraft 版通用。
+· 确定写回后文档里的公式是图片（任务窗格写入的是 PNG；WPS 的 JS 接口不支持插入 SVG，
+  也没有改写当前文档 OOXML 的接口），替代文字（descr/title）保存 `formula:v1:...`
+  源码，与 WordCraft 版通用。需要 SVG 矢量请用第五节的 mathcraft-cli（默认即矢量）。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 四、卸载
@@ -597,6 +611,12 @@ MathCraft 公式编辑器 · WPS 文字加载项
 它直接读写 .docx 文件：渲染公式 → 写 word/media/ → 改 document.xml 与关系文件；
 写入 alt=`formula:v1:…` 和行内基线 w:position，之后在 WPS 里单击公式仍可用 MathCraft 窗格编辑。
 
+· 默认写矢量（1.8.6 起）：insert / replace / redraw / retex / tex2formula 默认同时写入
+  word/media/imageN.svg（a:blip 内 asvg:svgBlip 矢量）与同名 PNG 兜底；Word 2016+ 等支持 SVG 的
+  阅读器按矢量显示，导出 PDF 不再被降采样，不认 SVG 的旧版/阅读器自动回退 PNG。
+  --no-vector 只写 PNG（旧流程）；--vector 仍可用（兼容旧脚本，默认已开可省略）；
+  render 行为不变：默认 PNG，加 --svg 才输出 SVG。redraw 不带 --no-vector 即可把已有 PNG 公式整篇换成矢量图。
+
 · 查看文档里的公式：
     mathcraft-cli list --docx 文件.docx
     → JSON：{count, baseline, formulas:[{index, latex, fontSize, display, positionHalfPt, positionOk, paragraphIndex, inTable, row, col}]}
@@ -620,8 +640,9 @@ MathCraft 公式编辑器 · WPS 文字加载项
     mathcraft-cli replace --docx in.docx --out out.docx --index 1 --latex "\sqrt{ab}-2-1"
     mathcraft-cli replace --docx in.docx --out out.docx --match "\sqrt{ab}-2-1" --latex "\sqrt{ab}-2+1"
     可加 --size 12 / --display / --inline 覆盖字号或行内/行间
-· 原地修改把 --out 输出.docx 换成 --in-place；只导出 PNG：
+· 原地修改把 --out 输出.docx 换成 --in-place；单独出图 render 默认输出 PNG（加 --svg 才输出 SVG）：
     mathcraft-cli render --latex "x^2+y^2" --out f.png [--size 12] [--display]
+    mathcraft-cli render --latex "x^2+y^2" --out f.svg --svg
 · 成功输出一行 JSON；失败 stderr 报错并非 0 退出；--help 有完整说明。
 · 修复基线残留（旧版/第三方稿）：mathcraft-cli fix-baseline --docx 输入.docx --out 输出.docx（或 --in-place）
     → 输出含 formulaRunsFixed / displayPositionAdded（补齐位置的行间公式数）/ inlinePositionAdded /
@@ -663,8 +684,8 @@ MathCraft 公式编辑器 · WPS 文字加载项
   单词「立即检查」失败时面板会列出每种方式的具体原因，完整记录在 service.log。
 · 命令行：mathcraft-cli update 查看状态；update --check / --download / --install；
   update --auto-check on|off --auto-download on|off --auto-install on|off；
-  update --skip 1.8.5 / --clear-skip。
-· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.5。
+  update --skip 1.8.6 / --clear-skip。
+· 从 1.3.3 及更早版本升级：旧版没有自动更新，需先手动装一次 1.8.6。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 七、常见问题
@@ -675,7 +696,10 @@ MathCraft 公式编辑器 · WPS 文字加载项
 · 服务没起来：查看安装目录里的 service.log（默认 %LOCALAPPDATA%\MathCraft\service.log）；
   可直接运行安装目录里的 mathcraft-service.exe 后重试。
 · 想把 MathCraft 装到别的盘/目录：用 1.8.5 起的安装器加 --dir，例如
-  MathCraft-Setup-1.8.5.exe --silent --dir E:\_apps\MathCraft；之后的自动更新与卸载都会定位到这个目录。
+  MathCraft-Setup-1.8.6.exe --silent --dir E:\_apps\MathCraft；之后的自动更新与卸载都会定位到这个目录。
+· 为什么任务窗格插入的公式还是 PNG，不是 SVG？WPS 的 InlineShapes.AddPicture 不支持 SVG，
+  加载项 JS 接口也改不了当前文档的 OOXML（无法写 asvg:svgBlip）；任务窗格保持 PNG 写入。
+  mathcraft-cli 自 1.8.6 起默认写 SVG 矢量 + PNG 兜底（--no-vector 只写 PNG）。
 · 「MathCraft」标签比别的标签略高：在功能区空白处右键 → 勾选「显示功能区分组名」即可对齐
   （安装器已自动开启；取消勾选后会出现高度差，这是 WPS 对加载项自定义选项卡的行为）。
 · 同一 WPS 窗口开了多个文档：编辑器跟随当前活动文档；若提示「当前活动文档已切换」，

@@ -14,6 +14,8 @@
 //!
 //! 写入的公式带 alt=`formula:v1:<base64 JSON>`（latex/fontSize/display）与行内基线 `w:position`，
 //! 与 MathCraft 编辑器完全互通（稍后在 WPS 里单击公式仍可载入编辑）。
+//! 1.8.6 起 insert/replace/redraw/retex/tex2formula 默认写 SVG 矢量（asvg:svgBlip）+ PNG 兜底；
+//! `--no-vector` 只写 PNG，`--vector` 保留兼容（默认已开）。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -28,7 +30,7 @@ use base64::Engine as _;
 use eqx::font::Font;
 use serde_json::{json, Value};
 
-const VERSION: &str = "1.8.5";
+const VERSION: &str = "1.8.6";
 const PX_PER_EM: f32 = 288.0;
 const EMU_PER_PT: f64 = 12700.0;
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -101,20 +103,20 @@ fn print_help() {
 
 用法：
   mathcraft-cli list    --docx FILE    （每个公式含 display/positionHalfPt/positionOk，末尾 baseline 汇总）
-  mathcraft-cli insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display] [--no-baseline] [--vector]
+  mathcraft-cli insert  --docx IN (--out OUT | --in-place) --latex TEX [--size 12] [--display] [--no-baseline] [--no-vector]
                         [--at end | --after "文字" | --para N | --cell R,C]
   mathcraft-cli replace --docx IN (--out OUT | --in-place) --latex NEW
-                        (--index N | --match "旧LaTeX") [--size 12] [--display | --inline] [--no-baseline] [--vector]
+                        (--index N | --match "旧LaTeX") [--size 12] [--display | --inline] [--no-baseline] [--no-vector]
   mathcraft-cli render  --latex TEX --out FILE.png [--size 12] [--display] [--svg] [--max-width EM]
                             --svg 输出矢量 SVG 到 --out；--max-width（em）对行间公式自动断行（优先断在关系符/二元运算符后）
                             JSON 含 warnings（告警文字）与 unknownCommands（未识别命令，如 "\foo"）；
                             未知命令仍按字面文本出图（兼容旧图），脚本可据此拦截
-  mathcraft-cli redraw  --docx FILE (--out OUT.docx | --in-place) [--size N | --delta D] [--dry-run] [--no-baseline] [--vector]
+  mathcraft-cli redraw  --docx FILE (--out OUT.docx | --in-place) [--size N | --delta D] [--dry-run] [--no-baseline] [--no-vector]
                             批量重绘文档里所有公式（换字号/用当前引擎重排）；渲染失败的公式保留原图并列入 skipped（回退）；
-                            --vector 时写入 SVG（a:blip 内 asvg:svgBlip）+ PNG 兜底，可把既有公式批量换成矢量图
-  mathcraft-cli retex   --docx FILE (--out OUT.docx | --in-place) --find A --replace B [--dry-run] [--vector]
+                            默认写入 SVG（a:blip 内 asvg:svgBlip）+ PNG 兜底，可把既有公式批量换成矢量图；--no-vector 只写 PNG
+  mathcraft-cli retex   --docx FILE (--out OUT.docx | --in-place) --find A --replace B [--dry-run] [--no-vector]
                             对全文公式的 LaTeX 做字面替换并重绘受影响公式（渲染失败保留原公式并列入 skipped）
-  mathcraft-cli tex2formula --docx FILE (--out OUT.docx | --in-place) [--size 12] [--dry-run] [--vector]
+  mathcraft-cli tex2formula --docx FILE (--out OUT.docx | --in-place) [--size 12] [--dry-run] [--no-vector]
                             扫描正文文本里的 LaTeX 定界符（$…$ / $$…$$ / \(…\) / \[…\]）批量转成公式图片（同一 run 内）
   mathcraft-cli number  --docx FILE (--out OUT.docx | --in-place) [--style continuous|chapter|section] [--sep .] [--start N]
                             [--paren en|zh] [--force] [--update-refs] [--dry-run]
@@ -166,12 +168,14 @@ fn print_help() {
   · 表格：list 会列出表格内公式（inTable/row/col），replace 可按 index 或 match 替换表格内公式。
   · replace：--index N 按 list 的序号替换；--match 按旧公式 LaTeX 精确匹配第一个。
     新公式默认沿用旧公式的字号/行内行间，可用 --size / --display / --inline 覆盖。
-  · 写入 PNG 内嵌在 word/media/，alt 写 formula:v1:<base64 JSON>；公式图片所在 run 按基线深度写
+  · 写公式默认同时写入 SVG 矢量（word/media/imageN.svg，a:blip 内 asvg:svgBlip 扩展）与同名 PNG
+    兜底（word/media/imageN.png）；Word 2016+ 等支持 SVG 的阅读器用矢量显示（导出 PDF 不再被降采样发虚），
+    不认 SVG 的旧版/阅读器自动回退 PNG。alt 写 formula:v1:<base64 JSON>；公式图片所在 run 按基线深度写
     w:position（行内与正文对齐；行间让同段手写编号等文字与公式基线对齐），之后在 WPS 里单击公式仍可编辑。
     --no-baseline：不写 w:position（公式底部贴基线、略高；用于个别排版异常环境）。
-  · --vector：公式同时写入 word/media/imageN.svg（asvg:svgBlip 矢量）与同名 PNG 兜底；
-    Word 2016+ 等支持 SVG 的阅读器用矢量显示（导出 PDF 不再被降采样发虚），不认 SVG 的旧版回退 PNG。
-    insert/replace/redraw/retex/tex2formula 均支持；redraw --vector 可把已有 PNG 公式整篇换成矢量图。
+  · 1.8.6 起 insert/replace/redraw/retex/tex2formula 默认即写矢量；--no-vector 只写 PNG（退回旧流程）；
+    --vector 保留兼容（默认已开，可省略）。redraw 可把已有 PNG 公式整篇换成矢量图。
+    render 命令行为不变：仍默认输出 PNG，加 --svg 才输出 SVG。
   · 诊断：render/insert/replace 的 JSON 返回 warnings / unknownCommands；redraw/retex/tex2formula
     另给 warnings 列表（含 index/latex）。未知命令仍按字面文本出图（兼容旧图），但不再静默。
     转义花括号等（反斜杠转义）按字面字符输出，不再出现反斜杠。
@@ -247,6 +251,12 @@ impl Args {
         }
         Ok(s.round())
     }
+}
+
+/// 写入类子命令是否写 SVG 矢量（1.8.6 起默认）：`--no-vector` 显式退回只写 PNG；
+/// `--vector` 保留兼容（默认已开，可省略）；两者同时出现时 `--no-vector` 优先。
+fn vector_enabled(a: &Args) -> bool {
+    !a.has("no-vector")
 }
 
 // ---------------- 渲染 ----------------
@@ -2085,7 +2095,7 @@ fn cmd_insert(a: &Args) -> Result<Value, String> {
     let anchor = parse_anchor(a)?;
     let input = Path::new(docx_in);
     let mut ctx = Ctx::load(input)?;
-    let vector = a.has("vector");
+    let vector = vector_enabled(a);
     let mut r = render_formula(latex, size, display)?;
     if a.has("no-baseline") {
         r.pos_half_pt = 0;
@@ -2250,7 +2260,7 @@ fn cmd_replace(a: &Args) -> Result<Value, String> {
     } else {
         h.display
     };
-    let vector = a.has("vector");
+    let vector = vector_enabled(a);
     let mut r = render_formula(new_latex, size, display)?;
     if a.has("no-baseline") {
         r.pos_half_pt = 0;
@@ -2341,7 +2351,7 @@ fn cmd_batch_redraw(a: &Args) -> Result<Value, String> {
     if total == 0 {
         return Ok(json!({"ok": true, "action": "redraw", "total": 0, "redrawn": 0, "skipped": [], "skippedCount": 0, "dryRun": dry_run}));
     }
-    let vector = a.has("vector");
+    let vector = vector_enabled(a);
     let mut plan: Vec<Option<(Rendered, Option<String>)>> = (0..total).map(|_| None).collect();
     let mut skipped: Vec<Value> = Vec::new();
     let mut warned: Vec<Value> = Vec::new();
@@ -2454,7 +2464,7 @@ fn cmd_batch_retex(a: &Args) -> Result<Value, String> {
     }
     let input = Path::new(docx_in);
     let mut ctx = Ctx::load(input)?;
-    let vector = a.has("vector");
+    let vector = vector_enabled(a);
     let hits = scan_formulas(&ctx.doc_xml);
     let total = hits.len();
     let mut plan: Vec<Option<(String, Rendered, Option<String>)>> = (0..total).map(|_| None).collect();
@@ -2699,7 +2709,7 @@ fn cmd_tex2formula(a: &Args) -> Result<Value, String> {
     let mut segments_total = 0usize;
     let mut skipped: Vec<Value> = Vec::new();
     let mut warned: Vec<Value> = Vec::new();
-    let vector = a.has("vector");
+    let vector = vector_enabled(a);
     let mut replacements: Vec<(usize, usize, String)> = Vec::new();
     for ed in &edits {
         let mut xml = String::new();
@@ -4548,5 +4558,238 @@ mod tests {
         assert!(ctx.rels.contains(&format!("Target=\"media/{}\"", svg_media)));
         assert!(ctx.docx.get("word/media/image1.png").is_some());
         assert!(ctx.docx.get("word/media/image1.svg").is_some());
+    }
+
+    /// 最小可写 docx 夹具：两段正文（含一个 $…$ 片段），无图片。
+    fn make_cli_test_docx(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mc_cli_test_{}_{}", std::process::id(), tag));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("in.docx");
+        let docx = Docx {
+            entries: vec![
+                (
+                    "[Content_Types].xml".to_string(),
+                    br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_vec(),
+                ),
+                (
+                    "_rels/.rels".to_string(),
+                    br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec(),
+                ),
+                (
+                    "word/document.xml".to_string(),
+                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body><w:p><w:r><w:t>前文</w:t></w:r></w:p><w:p><w:r><w:t>公式 $\frac{a}{b}$ 结束</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#.as_bytes().to_vec(),
+                ),
+                (
+                    "word/_rels/document.xml.rels".to_string(),
+                    br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#.to_vec(),
+                ),
+            ],
+        };
+        docx.write_to(&path).unwrap();
+        path
+    }
+
+    fn cli_args(parts: &[&str]) -> Args {
+        Args::parse(&parts.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    fn png_only(z: &Docx) -> bool {
+        z.entries.iter().all(|(n, _)| !n.ends_with(".svg"))
+    }
+
+    #[test]
+    fn vector_is_default_and_no_vector_opts_out() {
+        let parse = |extra: &[&str]| {
+            let mut v: Vec<String> = ["--docx", "in.docx", "--out", "out.docx", "--latex", "x^2"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            v.extend(extra.iter().map(|s| s.to_string()));
+            vector_enabled(&Args::parse(&v).unwrap())
+        };
+        assert!(parse(&[]), "写入类命令默认应写矢量");
+        assert!(parse(&["--vector"]), "--vector 保留兼容");
+        assert!(!parse(&["--no-vector"]), "--no-vector 退回只写 PNG");
+        assert!(!parse(&["--vector", "--no-vector"]), "两者同时出现时 --no-vector 优先");
+        // --no-vector 是开关（不会被当成带值参数）
+        let a = cli_args(&["--docx", "in.docx", "--no-vector"]);
+        assert!(a.has("no-vector"));
+        assert!(!a.has("vector"));
+    }
+
+    #[test]
+    fn insert_defaults_to_svg_with_png_fallback_and_no_vector_writes_png_only() {
+        let input = make_cli_test_docx("insert");
+        let dir = input.parent().unwrap().to_path_buf();
+        let latex = r"\frac{a}{b}";
+        let ins = |out_name: &str, extra: &[&str]| -> Value {
+            let out = dir.join(out_name);
+            let mut parts: Vec<String> = vec![
+                "--docx".into(),
+                input.display().to_string(),
+                "--out".into(),
+                out.display().to_string(),
+                "--latex".into(),
+                latex.into(),
+            ];
+            parts.extend(extra.iter().map(|s| s.to_string()));
+            let refs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
+            cmd_insert(&cli_args(&refs)).unwrap()
+        };
+
+        // 默认：SVG 矢量（asvg:svgBlip）+ 同名 PNG 兜底
+        let v = ins("default.docx", &[]);
+        assert_eq!(v["vector"], true);
+        assert!(v["svgRelationship"].is_string());
+        assert!(v["svgBytes"].as_u64().unwrap() > 0);
+        assert_eq!(v["media"], "word/media/image1.png");
+        let z = Docx::read(&dir.join("default.docx")).unwrap();
+        let names: Vec<&str> = z.entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(
+            names.contains(&"word/media/image1.png") && names.contains(&"word/media/image1.svg"),
+            "{:?}",
+            names
+        );
+        let doc = z.get_str("word/document.xml").unwrap();
+        assert!(doc.contains("<asvg:svgBlip"));
+        assert!(doc.contains(r#"<a:blip r:embed="rId1">"#), "PNG 仍是 a:blip 的兜底图: {}", doc);
+        assert!(doc.contains(r#"<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId2"/>"#));
+        assert_eq!(doc.matches("formula:v1:").count(), 4, "alt 四处同写: {}", doc);
+        assert!(doc.contains("<w:position w:val=\"-"), "应写基线 w:position: {}", doc);
+        let rels = z.get_str("word/_rels/document.xml.rels").unwrap();
+        assert!(rels.contains(r#"Target="media/image1.png""#) && rels.contains(r#"Target="media/image1.svg""#), "{}", rels);
+        let ct = z.get_str("[Content_Types].xml").unwrap();
+        assert!(ct.contains(r#"Extension="png""#) && ct.contains(r#"Extension="svg""#), "{}", ct);
+
+        // --no-vector：只写 PNG（旧行为）
+        let v2 = ins("png.docx", &["--no-vector"]);
+        assert_eq!(v2["vector"], false);
+        assert!(v2["svgRelationship"].is_null());
+        assert!(v2["svgBytes"].is_null());
+        let z2 = Docx::read(&dir.join("png.docx")).unwrap();
+        assert!(png_only(&z2), "不应有 SVG 媒体");
+        let doc2 = z2.get_str("word/document.xml").unwrap();
+        assert!(!doc2.contains("asvg:svgBlip"));
+        assert_eq!(doc2.matches("formula:v1:").count(), 4);
+        assert!(doc2.contains("<w:position w:val=\"-"));
+        assert!(!z2.get_str("[Content_Types].xml").unwrap().contains(r#"Extension="svg""#));
+
+        // --vector 兼容：与默认输出一致
+        let v3 = ins("compat.docx", &["--vector"]);
+        assert_eq!(v3["vector"], true);
+        let z3 = Docx::read(&dir.join("compat.docx")).unwrap();
+        assert_eq!(z3.get_str("word/document.xml").unwrap(), doc);
+        assert_eq!(z3.get("word/media/image1.svg").unwrap(), z.get("word/media/image1.svg").unwrap());
+        assert_eq!(z3.get("word/media/image1.png").unwrap(), z.get("word/media/image1.png").unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_redraw_retex_and_tex2formula_default_vector_with_no_vector_fallback() {
+        let input = make_cli_test_docx("batch");
+        let dir = input.parent().unwrap().to_path_buf();
+        let p = |s: &str| dir.join(s).display().to_string();
+        let png_doc = dir.join("png.docx");
+        // 先插入一个 PNG 公式作为替换 / 重绘 / 改字的目标
+        let v = cmd_insert(&cli_args(&[
+            "--docx", &input.display().to_string(), "--out", &png_doc.display().to_string(),
+            "--latex", r"\frac{a}{b}", "--no-vector",
+        ]))
+        .unwrap();
+        assert_eq!(v["vector"], false);
+
+        // replace 默认 → SVG + PNG；旧的 PNG 关系与媒体被释放
+        let v = cmd_replace(&cli_args(&[
+            "--docx", &png_doc.display().to_string(), "--out", &p("rep_vec.docx"), "--index", "0", "--latex", "x^2",
+        ]))
+        .unwrap();
+        assert_eq!(v["vector"], true);
+        assert!(v["svgRelationship"].is_string());
+        assert_eq!(v["releasedRelationship"], "rId1");
+        let z = Docx::read(&dir.join("rep_vec.docx")).unwrap();
+        let names: Vec<&str> = z.entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(
+            names.contains(&"word/media/image2.png") && names.contains(&"word/media/image2.svg"),
+            "{:?}",
+            names
+        );
+        assert!(!names.contains(&"word/media/image1.png"), "旧 PNG 应释放: {:?}", names);
+        assert!(z.get_str("word/document.xml").unwrap().contains("asvg:svgBlip"));
+        // replace --no-vector：从矢量退回 PNG，旧 svgBlip 关系与媒体同样释放
+        let v = cmd_replace(&cli_args(&[
+            "--docx", &dir.join("rep_vec.docx").display().to_string(), "--out", &p("rep_png.docx"), "--index", "0",
+            "--latex", "y^2", "--no-vector",
+        ]))
+        .unwrap();
+        assert_eq!(v["vector"], false);
+        let z = Docx::read(&dir.join("rep_png.docx")).unwrap();
+        assert!(png_only(&z), "旧 SVG 媒体应释放: {:?}", z.entries.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>());
+        assert!(!z.get_str("word/document.xml").unwrap().contains("asvg:svgBlip"));
+        assert!(z.get_str("word/document.xml").unwrap().contains("formula:v1:"));
+
+        // redraw 默认 → 把旧 PNG 公式整篇换成 SVG；--no-vector 保持 PNG
+        let v = cmd_batch_redraw(&cli_args(&[
+            "--docx", &png_doc.display().to_string(), "--out", &p("redraw_vec.docx"),
+        ]))
+        .unwrap();
+        assert_eq!(v["vector"], true);
+        assert_eq!(v["redrawn"], 1);
+        let z = Docx::read(&dir.join("redraw_vec.docx")).unwrap();
+        assert!(z.entries.iter().any(|(n, _)| n.ends_with(".svg")));
+        assert!(z.get_str("word/document.xml").unwrap().contains("asvg:svgBlip"));
+        let v = cmd_batch_redraw(&cli_args(&[
+            "--docx", &png_doc.display().to_string(), "--out", &p("redraw_png.docx"), "--no-vector",
+        ]))
+        .unwrap();
+        assert_eq!(v["vector"], false);
+        assert!(png_only(&Docx::read(&dir.join("redraw_png.docx")).unwrap()));
+
+        // retex 默认 → SVG；--no-vector → PNG
+        let v = cmd_batch_retex(&cli_args(&[
+            "--docx", &png_doc.display().to_string(), "--out", &p("retex_vec.docx"), "--find", "a", "--replace", "c",
+        ]))
+        .unwrap();
+        assert_eq!(v["vector"], true);
+        assert_eq!(v["replaced"], 1);
+        let z = Docx::read(&dir.join("retex_vec.docx")).unwrap();
+        assert!(z.entries.iter().any(|(n, _)| n.ends_with(".svg")));
+        assert!(z.get_str("word/document.xml").unwrap().contains("asvg:svgBlip"));
+        let v = cmd_batch_retex(&cli_args(&[
+            "--docx", &png_doc.display().to_string(), "--out", &p("retex_png.docx"), "--find", "a", "--replace", "c",
+            "--no-vector",
+        ]))
+        .unwrap();
+        assert_eq!(v["vector"], false);
+        assert!(png_only(&Docx::read(&dir.join("retex_png.docx")).unwrap()));
+
+        // tex2formula 默认 → SVG + PNG 兜底，alt/基线照旧；--no-vector → PNG only
+        let v = cmd_tex2formula(&cli_args(&[
+            "--docx", &input.display().to_string(), "--out", &p("t2f_vec.docx"),
+        ]))
+        .unwrap();
+        assert_eq!(v["vector"], true);
+        assert_eq!(v["converted"], 1);
+        let z = Docx::read(&dir.join("t2f_vec.docx")).unwrap();
+        let names: Vec<&str> = z.entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(
+            names.iter().any(|n| n.starts_with("word/media/") && n.ends_with(".svg"))
+                && names.iter().any(|n| n.starts_with("word/media/") && n.ends_with(".png")),
+            "{:?}",
+            names
+        );
+        let doc = z.get_str("word/document.xml").unwrap();
+        assert!(doc.contains("asvg:svgBlip"));
+        assert_eq!(doc.matches("formula:v1:").count(), 4);
+        assert!(doc.contains("<w:position w:val=\"-"), "{}", doc);
+        let v = cmd_tex2formula(&cli_args(&[
+            "--docx", &input.display().to_string(), "--out", &p("t2f_png.docx"), "--no-vector",
+        ]))
+        .unwrap();
+        assert_eq!(v["vector"], false);
+        let z = Docx::read(&dir.join("t2f_png.docx")).unwrap();
+        assert!(png_only(&z));
+        assert!(!z.get_str("word/document.xml").unwrap().contains("asvg:svgBlip"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

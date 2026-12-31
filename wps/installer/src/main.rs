@@ -2,7 +2,7 @@
 //! 安装：把文件解到指定目录（`--dir <目录>` / `--dir=<目录>`；缺省沿用已登记安装目录，否则
 //! %LOCALAPPDATA%\MathCraft），写 publish.xml、注册 HKCU 开机自启并启动本地服务；
 //! 并自动迁移旧版 FormulaPad（清理旧入口、旧自启项与旧目录）。
-//! 卸载：MathCraft-Setup-1.8.5.exe --uninstall（或 Windows 设置→应用→已安装的应用）
+//! 卸载：MathCraft-Setup-1.8.6.exe --uninstall（或 Windows 设置→应用→已安装的应用）
 #![windows_subsystem = "console"]
 
 mod payload_files;
@@ -22,10 +22,10 @@ use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const APP_NAME: &str = "MathCraft";
-const VERSION: &str = "1.8.5";
+const VERSION: &str = "1.8.6";
 const SERVICE_EXE: &str = "mathcraft-service.exe";
 const TRAY_EXE: &str = "mathcraft-tray.exe";
-const SETUP_EXE: &str = "MathCraft-Setup-1.8.5.exe";
+const SETUP_EXE: &str = "MathCraft-Setup-1.8.6.exe";
 const UNINSTALL_CMD: &str = "卸载MathCraft.cmd";
 const README_NAME: &str = "使用说明.txt";
 const PORT: u16 = 8799;

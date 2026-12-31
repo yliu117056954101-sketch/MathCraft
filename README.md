@@ -5,14 +5,14 @@ MathCraft 是一个本地离线的公式编辑器：**LaTeX 源码输入 + 实�
 
 - 引擎内核（`engine/`）是纯 Rust 的 `eqx` crate：LaTeX 子集解析 → 排版 → 渲染 PNG；可被其它外壳复用。
 - WPS 版外壳在 `wps/`：`eqx → WASM`、任务窗格网页、管理页、本地服务（127.0.0.1:8799）、托盘程序（`wps/tray`）、离线安装器。
-- 当前版本：**1.8.5**（`v1.8.5` tag）。
+- 当前版本：**1.8.6**。
 - **PES 绑定**：`project-id: 1512b8`（本地专家库 `1512b8-MathCraft`，一项目一专家）。
 
 ## 背景：为什么会有 MathCraft
 
 - **真实需求**：日常办公写文档经常要敲公式。MathType 是事实标准，但它要收费，而且对 WPS 文字、较新版本 Word 的支持并不好——加载项失效、编辑体验割裂、图片与正文基线错位这类问题经常遇到。
 - **第一性原理**：公式编辑这件事拆开看并不神秘——LaTeX 源码 → 解析成语法树 → 排版 → 渲染成图片 → 把图片写进文档并记下源码。既然现成工具不好用，不如从零自己写一套：引擎（`engine/`，纯 Rust 的 `eqx` crate）、WPS 任务窗格外壳（`wps/`）、离线安装器，以及不打开 WPS 直接改 `.docx` 的命令行（`cli/`）。所有源码都在这一个仓库里，不依赖任何商业组件，离线可用。
-- **当前定位（请务必知悉）**：这是**初版**，是个人为了日常办公自用而写的，可能存在不少 bug，也远未覆盖 MathType 的全部能力（例如矩阵增删行列、OLE 双击直接编辑、EMF 矢量、任务窗格内矢量写入等尚未实现；SVG 矢量已可由 CLI --vector 写入 docx）。目前仅供**自己自用**，不保证兼容性与长期维护；如果拿它处理重要文档，请先备份、先在副本上试。
+- **当前定位（请务必知悉）**：这是**初版**，是个人为了日常办公自用而写的，可能存在不少 bug，也远未覆盖 MathType 的全部能力（例如矩阵增删行列、OLE 双击直接编辑、EMF 矢量等尚未实现；WPS 任务窗格写入的公式仍为 PNG——WPS 的 `InlineShapes.AddPicture` 不支持 SVG，加载项 JS 也没有改写当前文档 OOXML 的接口；SVG 矢量自 1.8.6 起由 mathcraft-cli 默认写入 docx，`--no-vector` 可退回 PNG）。目前仅供**自己自用**，不保证兼容性与长期维护；如果拿它处理重要文档，请先备份、先在副本上试。
 - **开源精神**：做这个项目也受到 ArtCraft 团队（WordCraft、PdfCraft 等 Craft 系列，GitHub：`storytold`）的感染——他们用纯 Rust 从零重写 Word、PDF 等日常办公软件并开源，把工具的选择权交还给用户。我现在日常也在用他们的 PdfCraft、CADCraft 和 SolidCraft，确实很方便，于是萌生了「公式编辑也可以自己做一个」的想法，这就是 MathCraft 的由来。MathCraft 是在「公式编辑」这个更小的切口上，按同样的思路做的一次个人尝试；因此也把源码公开，若对你有用，欢迎自取、修改。
 
 ## 开发方式与工具链
@@ -90,7 +90,7 @@ MathCraft/
 
 ## 安装 / 卸载
 
-- 安装（先完全退出 WPS）：`MathCraft-Setup-1.8.5.exe`（静默：`--silent`）。
+- 安装（先完全退出 WPS）：`MathCraft-Setup-1.8.6.exe`（静默：`--silent`）。
   - **默认解到 `%LOCALAPPDATA%\MathCraft`**（与 1.8.4 及更早版本一致）；**1.8.5 起支持 `--dir <目录>` / `--dir=<目录>` 指定安装目录**（绝对路径如 `E:\_apps\MathCraft`；相对路径按当前工作目录解析成绝对路径；路径非法或不可写时中文报错并以非 0 退出码结束）。
   - 不带 `--dir` 时的目录优先级：① 安装器自身位置——在安装目录内，或在 `<安装目录>\updates\` 且上级有 `mathcraft-service.exe`（同目录覆盖升级 / 自动更新拉起的安装包）；② 注册表 `HKCU\...\Uninstall\MathCraft\InstallLocation` 已登记且有效（目录存在且含 `mathcraft-service.exe`）→ 沿用该目录（旧版 1.8.4 服务自动更新时不带 `--dir` 也能装回用户选的目录）；③ 都没有 → 默认 `%LOCALAPPDATA%\MathCraft`。
   - 自动更新：`wps/service` 拉起 `updates\MathCraft-Setup-<新版本>.exe` 时显式带 `--dir <当前安装目录>`（直接 spawn 与受限环境经任务计划兜底两条路径都带），新版本装回同一目录；按提示手动运行或双击 `updates` 里的安装包也会按自身位置推断装回同一目录。
@@ -99,7 +99,7 @@ MathCraft/
 - 卸载（任一方式）：
   - **Windows 设置 → 应用 → 已安装的应用 → MathCraft 公式编辑器 → 卸载**（安装器已登记当前用户的卸载入口，无需管理员）；
   - 运行 `<安装目录>\卸载MathCraft.cmd`（默认目录即 `%LOCALAPPDATA%\MathCraft\卸载MathCraft.cmd`）；
-  - 或 `<安装目录>\MathCraft-Setup-1.8.5.exe --uninstall`（静默加 `--silent`）。
+  - 或 `<安装目录>\MathCraft-Setup-1.8.6.exe --uninstall`（静默加 `--silent`）。
   卸载按「`--dir`（如给出）→ 安装器自身位置 → 已登记 `InstallLocation` → 默认目录」定位真实安装目录（在注销卸载登记之前解析；自定义目录不会再按 `%LOCALAPPDATA%` 找错），且只删除确认含 MathCraft 程序文件的目录（盘符根/用户目录等拒绝删除）。卸载会停止 8799 服务、删开机自启、从 `publish.xml` 移除 `MathCraftWps`、注销卸载入口、删快捷方式并删除安装目录；WPS 下次打开不再加载 MathCraft。
 - 浏览器本地预览（不需要 WPS）：
   ```bash
@@ -113,23 +113,23 @@ MathCraft/
 把下面整段直接复制给另一台 Windows 电脑上的 AI agent（能执行命令行/下载文件即可）：
 
 ```text
-请帮我在这台 Windows 电脑上安装 MathCraft 1.8.5（WPS 文字公式编辑器加载项）。步骤：
+请帮我在这台 Windows 电脑上安装 MathCraft 1.8.6（WPS 文字公式编辑器加载项）。步骤：
 1）确认已安装 WPS 文字；
 2）彻底结束所有 WPS 进程（wps.exe、wpscloudsvr.exe、promecefpluginhost.exe，
    可用 taskkill /F /IM xxx /T，或提示用户手动退出；wpscloudsvr 可能被守护进程再次拉起，
    稍等几秒再结束一次并确认进程已清零；若 WPS 里有未保存文档请先提醒用户保存）；
 3）打开 Release 页下载安装包：
-   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.8.5
-   下载 MathCraft-Setup-1.8.5.exe（或 MathCraft-1.8.5-offline.zip 解压出 exe、CLI 和使用说明）；
-4）运行 MathCraft-Setup-1.8.5.exe --silent 静默安装（也可去掉 --silent 双击走图形界面；
+   https://github.com/yliu117056954101-sketch/MathCraft/releases/tag/v1.8.6
+   下载 MathCraft-Setup-1.8.6.exe（或 MathCraft-1.8.6-offline.zip 解压出 exe、CLI 和使用说明）；
+4）运行 MathCraft-Setup-1.8.6.exe --silent 静默安装（也可去掉 --silent 双击走图形界面；
    想装到指定目录就加 --dir 完整路径，如 --dir E:\_apps\MathCraft；不加则默认装到 %LOCALAPPDATA%\MathCraft），
    等待约 10 秒；
 5）验证：curl http://127.0.0.1:8799/health 返回 {"ok":true,"name":"MathCraft",...}；
-   确认安装目录（默认 %LOCALAPPDATA%\MathCraft，用了 --dir 则是该目录）里的 mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.8.5；
+   确认安装目录（默认 %LOCALAPPDATA%\MathCraft，用了 --dir 则是该目录）里的 mathcraft-cli.exe 存在，--version 输出 mathcraft-cli 1.8.6；
    确认 %APPDATA%\kingsoft\wps\jsaddons\publish.xml 含 MathCraftWps；
 6）启动 WPS 文字，若弹出加载项信任提示选信任/允许（对话框默认按钮就是「确定」，按 Enter 即可）；
    若功能区还没出现「MathCraft」选项卡，完全退出 WPS 后重新打开一次文档；
-   确认功能区出现「MathCraft」选项卡，点「插入/编辑公式」能打开任务窗格（标题含 v1.8.5）。
+   确认功能区出现「MathCraft」选项卡，点「插入/编辑公式」能打开任务窗格（标题含 v1.8.6）。
 如果失败，把报错输出和安装目录里的 service.log 末尾 20 行发给我。
 ```
 
@@ -471,7 +471,7 @@ WPS 的 Web 加载项按需异步挂载：残留旧 `wps.exe`（尤其无窗口�
 - 联网（1.4.1 起）：不调用外部 `curl.exe`，用内置 HTTPS 客户端依次尝试 **直连 → 环境代理**（`HTTPS_PROXY`/`ALL_PROXY` 等）**→ 系统代理**（Windows「Internet 选项」`ProxyEnable`/`ProxyServer`），任一可用即成功并记忆该方式。全部失败时面板 `message` 会列出每种方式各自的原因（例如直连超时、某代理连不上、环境代理变量无法解析），完整记录写入 `service.log`。
 - 服务接口：`GET /update/status`、`POST /update/config|check|download|install`；设置存 `%LOCALAPPDATA%\MathCraft\update.json`，安装包存 `updates\`。
 - CLI：`mathcraft-cli update`（状态）、`update --check|--download|--install`、`update --auto-check on|off --auto-download on|off --auto-install on|off`、`--skip VER / --clear-skip`。
-- 注意：从 1.3.3 及更早版本升级，需先手动安装一次 1.8.5（旧版无更新接口）；1.4.0 若有更新检查报 `curl 退出码 5` 的环境问题、或 ≤1.4.1 曾被行内基线的 `w:position` 残留影响，也直接手动装 1.8.5 即可。需要能访问 GitHub（或其可用代理）。
+- 注意：从 1.3.3 及更早版本升级，需先手动安装一次 1.8.6（旧版无更新接口）；1.4.0 若有更新检查报 `curl 退出码 5` 的环境问题、或 ≤1.4.1 曾被行内基线的 `w:position` 残留影响，也直接手动装 1.8.6 即可。需要能访问 GitHub（或其可用代理）。
 
 ## 无窗口写入：mathcraft-cli（给 agent / 自动化）
 
@@ -488,18 +488,20 @@ mathcraft-cli insert  --docx in.docx --out out.docx --cell 2,2 --display --latex
 mathcraft-cli replace --docx in.docx --out out.docx --index 1 --latex "\sqrt{ab}-2-1"
 mathcraft-cli replace --docx in.docx --out out.docx --match "旧LaTeX" --latex "新LaTeX" --size 12
 mathcraft-cli render  --latex "x^2+y^2" --out f.png
-mathcraft-cli insert  --docx in.docx --out out.docx --latex "\\sum_{i=1}^n i^2" --display --vector  # 矢量 SVG + PNG 兜底
+mathcraft-cli insert  --docx in.docx --out out.docx --latex "\\sum_{i=1}^n i^2" --display   # 默认即矢量：SVG + PNG 兜底（1.8.6 起）
+mathcraft-cli insert  --docx in.docx --out out.docx --latex "\\frac{a}{b}" --no-vector            # 只要 PNG（旧行为）
 ```
 
-- 写入 PNG 到 `word/media/`，alt=`formula:v1:<base64 JSON>`（1.5.2 起 `wp:docPr` 与 `pic:cNvPr` 的 `descr`/`title` 四处同写；1.3.0–1.5.1 只写 `wp:docPr`），行内与行间都按基线**只给公式图片所在 run**写 `w:position`（与编辑器一致；`--no-baseline` 可不写）。
+- 写入公式默认同时嵌入 SVG 矢量（`word/media/imageN.svg`，`a:blip` 内 `asvg:svgBlip`）+ 同名 PNG 兜底（`word/media/imageN.png`）；不认 SVG 的旧版/阅读器自动回退 PNG。`--no-vector` 只写 PNG，`--vector` 保留兼容（1.8.6 起默认已开，可省略）；`render` 行为不变：仍默认 PNG、`--svg` 才输出 SVG。alt=`formula:v1:<base64 JSON>`（1.5.2 起 `wp:docPr` 与 `pic:cNvPr` 的 `descr`/`title` 四处同写；1.3.0–1.5.1 只写 `wp:docPr`），行内与行间都按基线**只给公式图片所在 run**写 `w:position`（与编辑器一致；`--no-baseline` 可不写）。
 - `--out` 输出新文件，或 `--in-place` 原地修改；成功打印一行 JSON，失败非 0 退出。
 - 定位：`--at end`（文末）、`--para N`（第 N 个正文段落，0 起，表格内段落不计）、`--after "文字"`（首个包含该文字的 run 之后，
   表格单元格内文字也可以）、`--cell R,C`（顶层表格第 R 行第 C 列，行列从 1 起；行内插到单元格末尾，`--display` 在单元格内另起居中段）。
 - 表格：`list` 列出表格内公式并带 `inTable/row/col`；`replace` 可按 `--index` 或 `--match` 替换表格内公式。
 - 修复旧版残留/补齐基线：`mathcraft-cli fix-baseline --docx in.docx --out out.docx`（或 `--in-place`）：删除正文文字 run / 段落标记（`w:pPr/w:rPr`）上被 ≤1.4.1 编辑器误写的 `w:position`，并按公式深度改正每个公式 run 的 `w:position`（行内/行间都写负值），原本已正确的公式 run 不动；输出统计 JSON（`formulaRunsFixed` 只计实际补写/改正的公式 run，`displayPositionAdded` / `inlinePositionAdded` 为原先无 position 或为 0、本次补齐的行间/行内公式数，`removedPositions` 只计真正删除的旧标签，`message` 为中文摘要）。
-- 矢量与诊断（1.8.4 起）：`insert`/`replace`/`redraw`/`retex`/`tex2formula` 加 `--vector` 时公式写为 SVG（`a:blip` 内 `asvg:svgBlip`）+ 同名 PNG 兜底（Word 2016+ 等按矢量显示，导出 PDF 不再被降采样；`redraw --vector` 可把已有公式整篇转矢量）。`render`/`insert`/`replace` 的 JSON 增加 `warnings` 与 `unknownCommands`，`redraw`/`retex`/`tex2formula` 增加逐条 `warnings`（未知命令、`\text{中文}` 会告警；画面仍按字面文本/空白出图，兼容旧图）。`\{ \}` 与 `\lbrace \rbrace` 等定界符输出花括号本身；新增 `\otimes` 等 30+ 常见符号。
+- 矢量与诊断（1.8.4 起，1.8.6 起默认矢量）：`insert`/`replace`/`redraw`/`retex`/`tex2formula` 默认写 SVG（`a:blip` 内 `asvg:svgBlip`）+ 同名 PNG 兜底（Word 2016+ 等按矢量显示，导出 PDF 不再被降采样；`redraw` 可把已有 PNG 公式整篇转矢量）；`--no-vector` 只写 PNG，`--vector` 保留兼容（默认已开，可省略）；`render` 仍默认 PNG、`--svg` 才输出 SVG。`render`/`insert`/`replace` 的 JSON 含 `warnings` 与 `unknownCommands` 及 `vector`（默认 true）；`redraw`/`retex`/`tex2formula` 增加逐条 `warnings` 与 `vector`（未知命令、`\text{中文}` 会告警；画面仍按字面文本/空白出图，兼容旧图）。`\{ \}` 与 `\lbrace \rbrace` 等定界符输出花括号本身；新增 `\otimes` 等 30+ 常见符号。
 
 - 限制：只改磁盘文件（WPS 正开着的文档先关闭/另存再改）；合并单元格按实际格子（不是 gridSpan 列号）计列。
+- 任务窗格 vs CLI（矢量）：WPS 任务窗格写入的仍是 PNG——WPS 个人版 12.1 的 `InlineShapes.AddPicture` 不支持 SVG（WPS 社区技术支持的答复是「不支持 svg，使用 png,jpg 等格式都行」），加载项 JS 也拿不到当前文档的 OOXML 部件、无法写 `asvg:svgBlip`+PNG；要在打开中的文档上做安全写回，只能继续走 PNG。需要矢量公式用 `mathcraft-cli`（对磁盘 `.docx`，默认即 SVG+PNG 兜底；`--no-vector` 退回 PNG）。
 - 给 AI 客户端标准接入：`mathcraft-cli.exe mcp`（见下节「MCP 接入」）。
 
 ## MCP 接入（给 AI 客户端 / agent，1.8.0 起）
@@ -528,7 +530,7 @@ mathcraft-cli insert  --docx in.docx --out out.docx --latex "\\sum_{i=1}^n i^2" 
 | `mathcraft_render` | 只读 | LaTeX → PNG/SVG；`latex`、`out`（可省，写临时目录）、`format`、`display`、`size`、`maxWidthEm`、`returnImage` |
 | `mathcraft_number` | 写入 | 编号重排；`docx` + `out` 或 `inPlace:true`（二选一，默认只写新文件）；`style`、`sep`、`start`、`paren`、`force`、`updateRefs`、`dryRun` |
 | `mathcraft_refs` | 写入 | 刷新 `{ref:name}/{eqref:name}`；`docx`、`paren`、`out`/`inPlace`/`dryRun` |
-| `mathcraft_tex2formula` | 写入 | 正文 LaTeX 定界符批量转公式；`docx`、`size`、`out`/`inPlace`/`dryRun` |
+| `mathcraft_tex2formula` | 写入 | 正文 LaTeX 定界符批量转公式（默认写 SVG 矢量 + PNG 兜底）；`docx`、`size`、`vector`（默认 true；false=只写 PNG）、`out`/`inPlace`/`dryRun` |
 
 - 安全边界：写入类默认必须给 `out`（只写新文件）或 `dryRun:true`；只有显式 `inPlace:true` 才覆盖原文档（且不能与 `out` 同时给）；不暴露需要操作 WPS GUI/窗口的能力。
 - `tools/call` 的业务失败（缺文件、参数不合法、CLI 报错）返回 `isError: true` 的可读中文文本；未知工具返回 JSON-RPC `-32602`。

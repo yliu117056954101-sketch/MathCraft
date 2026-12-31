@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -22,6 +23,37 @@ function fail(msg) {
 }
 const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 const eqPath = (a, b) => path.resolve(String(a)).toLowerCase() === path.resolve(String(b)).toLowerCase();
+
+// 读取 docx（zip）条目：解析中央目录，支持 store/deflate，用于核对 SVG 矢量与 PNG 兜底
+function zipEntries(buf) {
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("zip 缺少 EOCD");
+  const count = buf.readUInt16LE(eocd + 10);
+  let p = buf.readUInt32LE(eocd + 16);
+  const out = {};
+  for (let k = 0; k < count; k++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error("zip 中央目录损坏");
+    const method = buf.readUInt16LE(p + 10);
+    const csize = buf.readUInt32LE(p + 20);
+    const nlen = buf.readUInt16LE(p + 28);
+    const elen = buf.readUInt16LE(p + 30);
+    const clen = buf.readUInt16LE(p + 32);
+    const lho = buf.readUInt32LE(p + 42);
+    const name = buf.subarray(p + 46, p + 46 + nlen).toString("utf8");
+    const lnlen = buf.readUInt16LE(lho + 26);
+    const lelen = buf.readUInt16LE(lho + 28);
+    const start = lho + 30 + lnlen + lelen;
+    const data = buf.subarray(start, start + csize);
+    out[name] = method === 0 ? Buffer.from(data) : zlib.inflateRawSync(data);
+    p += 46 + nlen + elen + clen;
+  }
+  return out;
+}
+const hasSvgMedia = (z) => Object.keys(z).some((n) => n.startsWith("word/media/") && n.endsWith(".svg"));
+const hasPngMedia = (z) => Object.keys(z).some((n) => n.startsWith("word/media/") && n.endsWith(".png"));
 
 if (!fs.existsSync(EXE)) {
   console.error(`找不到 mathcraft-cli.exe（${EXE}）。先运行： cargo build --offline -p mathcraft-cli（或设置 MATHCRAFT_CLI）`);
@@ -124,7 +156,10 @@ try {
   for (const n of ["mathcraft_number", "mathcraft_refs", "mathcraft_tex2formula"]) {
     if (byName[n].annotations) fail(`${n} 是写入类，不应标 readOnlyHint`);
   }
-  console.log("2) tools/list：6 个工具与 schema（只读 3 个标 readOnlyHint；写入 3 个要求 docx、inPlace/out 明确）");
+  const vecProp = byName.mathcraft_tex2formula.inputSchema.properties.vector;
+  if (!vecProp || vecProp.type !== "boolean" || vecProp.default !== true) fail("mathcraft_tex2formula.vector 应为 boolean/default true: " + JSON.stringify(vecProp));
+  if (!byName.mathcraft_tex2formula.description.includes("SVG")) fail("tex2formula 描述应说明默认 SVG 矢量");
+  console.log("2) tools/list：6 个工具与 schema（只读 3 个标 readOnlyHint；写入 3 个要求 docx、inPlace/out 明确；tex2formula.vector 默认 true）");
 
   // 3) render（PNG 写文件）
   const pngOut = path.join(WORK, "f1.png");
@@ -196,8 +231,32 @@ try {
   if (!r.json.ok || !fs.existsSync(refsOut) || r.json.action !== "refs") fail("refs 结果异常: " + JSON.stringify(r.json).slice(0, 200));
   const t2f = toolOk(await rpc("tools/call", { name: "mathcraft_tex2formula", arguments: { docx: workDoc, dryRun: true } }), "tex2formula");
   if (!t2f.json.ok || t2f.json.action !== "tex2formula") fail("tex2formula 结果异常: " + JSON.stringify(t2f.json).slice(0, 200));
+  if (t2f.json.vector !== true) fail("dryRun 也应报告默认 vector=true: " + JSON.stringify(t2f.json).slice(0, 200));
   if (sha(workDoc) !== workHash0) fail("只读/写副本操作后原文件被改了");
-  console.log("10) mathcraft_refs（out 副本）与 mathcraft_tex2formula（dryRun）正常；原文件仍未被改");
+  console.log("10) mathcraft_refs（out 副本）与 mathcraft_tex2formula（dryRun，vector 默认 true）正常；原文件仍未被改");
+
+  // 10b) 1.8.6：tex2formula 默认写 SVG + PNG 兜底；vector=false 只写 PNG；vector=true 兼容走 --vector
+  const texIn = path.join(ROOT, "shots", "cli_test", "batch_texin.docx");
+  if (!fs.existsSync(texIn)) fail("缺少夹具 " + texIn);
+  const texVecOut = path.join(WORK, "t2f-vec.docx");
+  const t2v = toolOk(await rpc("tools/call", { name: "mathcraft_tex2formula", arguments: { docx: texIn, out: texVecOut } }), "tex2formula default vector");
+  if (t2v.json.vector !== true || t2v.json.converted !== 3) fail("tex2formula 默认应为矢量且转换 3 处: " + JSON.stringify(t2v.json).slice(0, 300));
+  const zv = zipEntries(fs.readFileSync(texVecOut));
+  const docV = zv["word/document.xml"].toString("utf8");
+  if (!hasSvgMedia(zv)) fail("默认 tex2formula 未写入 SVG 媒体: " + Object.keys(zv).join(","));
+  if (!hasPngMedia(zv)) fail("默认 tex2formula 缺少同名 PNG 兜底");
+  if (!docV.includes("asvg:svgBlip") || !docV.includes("formula:v1:")) fail("默认 tex2formula 的 run 缺 svgBlip 或 formula:v1 alt");
+  const texPngOut = path.join(WORK, "t2f-png.docx");
+  const t2p = toolOk(await rpc("tools/call", { name: "mathcraft_tex2formula", arguments: { docx: texIn, out: texPngOut, vector: false } }), "tex2formula vector=false");
+  if (t2p.json.vector !== false) fail("vector=false 应报告 vector=false: " + JSON.stringify(t2p.json).slice(0, 300));
+  const zp = zipEntries(fs.readFileSync(texPngOut));
+  const docP = zp["word/document.xml"].toString("utf8");
+  if (hasSvgMedia(zp) || docP.includes("asvg:svgBlip")) fail("vector=false 不应写 SVG 媒体/svgBlip");
+  if (!hasPngMedia(zp) || !docP.includes("formula:v1:")) fail("vector=false 仍应写 PNG 与 formula:v1 alt");
+  const t2v2 = toolOk(await rpc("tools/call", { name: "mathcraft_tex2formula", arguments: { docx: texIn, out: path.join(WORK, "t2f-vec2.docx"), vector: true } }), "tex2formula vector=true");
+  if (t2v2.json.vector !== true) fail("vector=true 应写矢量: " + JSON.stringify(t2v2.json).slice(0, 300));
+  if (!hasSvgMedia(zipEntries(fs.readFileSync(path.join(WORK, "t2f-vec2.docx"))))) fail("vector=true 输出应有 SVG 媒体");
+  console.log("10b) tex2formula：默认写 SVG+PNG（3 处）、vector=false 只写 PNG、vector=true 与默认一致");
 
   // 11) 错误路径：未知工具 → JSON-RPC -32602；缺文件/非法参数 → isError=true
   const unk = await rpc("tools/call", { name: "nope", arguments: {} });
